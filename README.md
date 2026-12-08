@@ -6,6 +6,8 @@ particles and glow — previewed in real time and exported to video.
 Inspired by [Embers](https://embers.app/) by LyricWulf, which stopped
 development. This is an open-source, cross-platform successor.
 
+![The piano-viz window: track list on the left, the preview in the middle, the Design inspector on the right, and the transport with the piece's note-density timeline below](docs/images/app.jpg)
+
 > **Status: working, pre-release.** Milestones M0–M6 are implemented:
 > playback, the full look, Designs, video export, the CLI, and live mode.
 > Packaging and polish (M7) remain. See [`docs/13-roadmap.md`](docs/13-roadmap.md).

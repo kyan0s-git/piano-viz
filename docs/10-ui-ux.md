@@ -12,6 +12,38 @@ entirely sliders bound to live state. A retained-mode toolkit would mean
 keeping widget state in sync with Design state, which is exactly the busywork
 immediate mode removes.
 
+A web UI (TypeScript in a webview, as Tauri or Electron would host it) was
+considered during the redesign and rejected on the same grounds: the preview
+is a `wgpu` surface, so a webview would either copy every frame into the
+page or layer two windows, and it brings a browser engine's memory and
+startup with it. The look a web stack would have bought is instead built
+here: chosen type, drawn icons, a real palette.
+
+## Visual language
+
+The chrome is quiet so the preview carries the color.
+
+- **Neutrals**: one warm-graphite ramp (`ui/theme.rs`): deepest for the
+  panels, a step up for cards and inputs, hairlines at 8% of the text
+  color. Three text roles: primary, secondary, muted.
+- **Accent**: ember `#ff8a3d`, from the default Design. Used for the
+  Export button, the playhead, the played part of the timeline and the
+  export progress bar. Selection and toggles are neutral surface steps.
+- **Type**: Inter (regular and medium) for words, JetBrains Mono for
+  figures: times, counts, frame numbers, CRF. Sentence case, no uppercase
+  labels. Fonts are subset to the characters used: 141 KB for all three,
+  replacing egui's 1.3 MB default set.
+- **Icons**: drawn as paths after lucide's 24-unit grid at a 1.5 stroke
+  (`ui/icons.rs`), 16 px in a 28 px (or 24 px) button. No icon font.
+- **Spacing**: a 4 px grid. Rows are 28 px; section labels have 24 px above
+  and 8 below; panels have 16 px padding.
+- **Signature**: note colors are picked from key-shaped swatches, square
+  at the top and rounded at the tip, wherever a note color is chosen.
+- **Timeline**: the piece's note density drawn as a mirrored silhouette,
+  lit in the accent up to the playhead.
+- **Switches** replace checkboxes for settings; messages are cards with a
+  hairline, and an error carries a small red dot rather than red text.
+
 ## Layout
 
 ```
