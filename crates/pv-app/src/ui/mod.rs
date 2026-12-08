@@ -680,13 +680,46 @@ fn tracks(ui: &mut Ui, cx: &mut Cx) {
     let rows: Vec<(usize, String, u32)> = if cx.live.active {
         Vec::new()
     } else {
-        s.score.visible_tracks().map(|(i, t)| (i, t.label(i), t.note_count)).collect()
+        s.track_order
+            .iter()
+            .filter_map(|&i| s.score.tracks.get(i).map(|t| (i, t.label(i), t.note_count)))
+            .collect()
     };
     ui.add_space(SECTION_ABOVE - SECTION_BELOW - GAP);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Tracks").font(medium(12.0)).color(MUTED));
-        if s.solo.is_some() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(RichText::new("Colors").size(12.0).color(TEXT_2), |ui| {
+                let item = |ui: &mut Ui, text: &str, hint: &str| {
+                    ui.add(egui::Button::new(text).min_size(vec2(220.0, ROW)))
+                        .on_hover_text(hint)
+                        .clicked()
+                };
+                if item(ui, "From the Design's palette", "Clear every track's own color") {
+                    s.track_colors.iter_mut().for_each(|c| *c = None);
+                    s.tracks_dirty = true;
+                    ui.close();
+                }
+                if item(ui, "All in one color", "Every track in the palette's first color") {
+                    let first = s
+                        .design
+                        .notes
+                        .color
+                        .palette
+                        .first()
+                        .copied()
+                        .unwrap_or(pv_design::Color::WHITE);
+                    s.track_colors.iter_mut().for_each(|c| *c = Some(first));
+                    s.tracks_dirty = true;
+                    ui.close();
+                }
+                if item(ui, "Reverse the order", "Swap who gets which palette color") {
+                    s.track_order.reverse();
+                    s.tracks_dirty = true;
+                    ui.close();
+                }
+            });
+            if s.solo.is_some() {
                 let r = ui.add(
                     egui::Label::new(RichText::new("Clear solo").size(12.0).color(TEXT_2))
                         .sense(Sense::click()),
@@ -695,8 +728,8 @@ fn tracks(ui: &mut Ui, cx: &mut Cx) {
                     s.solo = None;
                     s.tracks_dirty = true;
                 }
-            });
-        }
+            }
+        });
     });
     ui.add_space(SECTION_BELOW - GAP);
     if cx.live.active {
@@ -768,7 +801,7 @@ fn tracks(ui: &mut Ui, cx: &mut Cx) {
                     let r = ui
                         .add(egui::Label::new(name.color(color)).sense(Sense::click()).truncate())
                         .on_hover_text(format!(
-                            "{label}\n{count} notes. Click to solo ({})",
+                            "{label}\n{count} notes. Click to solo ({}). Right-click to move it or reset its color",
                             n + 1
                         ));
                     if r.clicked() {
@@ -776,6 +809,15 @@ fn tracks(ui: &mut Ui, cx: &mut Cx) {
                         s.tracks_dirty = true;
                     }
                     r.context_menu(|ui| {
+                        if ui.button("Move up").clicked() {
+                            s.move_track(i, -1);
+                            ui.close();
+                        }
+                        if ui.button("Move down").clicked() {
+                            s.move_track(i, 1);
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("Reset color").clicked() {
                             s.track_colors[i] = None;
                             s.tracks_dirty = true;

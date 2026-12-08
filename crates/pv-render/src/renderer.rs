@@ -92,6 +92,8 @@ pub struct Renderer {
     stride: u32,
     /// (left, right) track indices when hand coloring can use the tracks.
     hands: Option<(usize, usize)>,
+    /// Tracks in display order, deciding palette ranks; empty is file order.
+    track_order: Vec<usize>,
     /// Indices of the score's notes now in `notes_buf`: all of them, unless
     /// the score is larger than the GPU can bind at once.
     window: std::ops::Range<usize>,
@@ -233,6 +235,7 @@ impl Renderer {
             stride: 0,
             hands: None,
             window: 0..0,
+            track_order: Vec::new(),
             window_limit: usize::MAX,
             peak_rate: 0,
             particle_keep: KEEP_ALL,
@@ -321,6 +324,7 @@ impl Renderer {
         self.score = score;
         self.track_visible = vec![true; self.score.tracks.len()];
         self.track_colors = vec![None; self.score.tracks.len()];
+        self.track_order.clear();
         self.refresh_scene_bg(&gpu.device);
         self.rebuild(gpu);
     }
@@ -404,6 +408,13 @@ impl Renderer {
         self.upload_tracks(gpu);
     }
 
+    /// The order tracks are listed in. Palette colors go to tracks in this
+    /// order, so moving a track up the list changes its color with it.
+    pub fn set_track_order(&mut self, gpu: &Gpu, order: &[usize]) {
+        self.track_order = order.to_vec();
+        self.upload_tracks(gpu);
+    }
+
     /// Per-track color overrides; `None` uses the Design's palette.
     pub fn set_track_colors(&mut self, gpu: &Gpu, colors: &[Option<Color>]) {
         self.track_colors = colors.to_vec();
@@ -418,6 +429,12 @@ impl Renderer {
         let pal = &self.design.notes.color.palette;
         let rank = match self.hands {
             Some((left, _)) => usize::from(track != left),
+            None if !self.track_order.is_empty() => self
+                .track_order
+                .iter()
+                .filter(|&&i| self.score.tracks.get(i).is_some_and(|t| t.note_count > 0))
+                .position(|&i| i == track)
+                .unwrap_or(track),
             None => self.score.visible_tracks().position(|(i, _)| i == track).unwrap_or(track),
         };
         self.track_colors

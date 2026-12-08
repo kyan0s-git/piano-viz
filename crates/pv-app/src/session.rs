@@ -34,6 +34,8 @@ pub struct Session {
     pub muted: Vec<bool>,
     pub solo: Option<usize>,
     pub track_colors: Vec<Option<Color>>,
+    /// Tracks with notes, in the order the panel lists them.
+    pub track_order: Vec<usize>,
     pub loop_range: Option<(f64, f64)>,
     pub looping: bool,
     /// Frame shape the preview is letterboxed to: the export resolution.
@@ -65,6 +67,7 @@ impl Session {
             muted: Vec::new(),
             solo: None,
             track_colors: Vec::new(),
+            track_order: Vec::new(),
             loop_range: None,
             looping: false,
             frame_size: (1920, 1080),
@@ -90,6 +93,7 @@ impl Session {
         self.visible = vec![true; n];
         self.muted = vec![false; n];
         self.track_colors = vec![None; n];
+        self.track_order = score.visible_tracks().map(|(i, _)| i).collect();
         self.solo = None;
         self.loop_range = None;
         self.looping = false;
@@ -191,6 +195,17 @@ impl Session {
         }
     }
 
+    /// Move a track up (`-1`) or down (`+1`) the list. Its palette color
+    /// moves with its place.
+    pub fn move_track(&mut self, track: usize, by: isize) {
+        let Some(at) = self.track_order.iter().position(|&t| t == track) else { return };
+        let to = at as isize + by;
+        if (0..self.track_order.len() as isize).contains(&to) {
+            self.track_order.swap(at, to as usize);
+            self.tracks_dirty = true;
+        }
+    }
+
     pub fn save_design(&mut self, path: &Path) {
         let mut d = self.design.clone();
         if d.meta.name == "Untitled"
@@ -199,7 +214,19 @@ impl Session {
             d.meta.name =
                 path.file_stem().map_or("My Design".into(), |s| s.to_string_lossy().into_owned());
         }
-        match std::fs::write(path, pv_design::to_toml(&d)) {
+        // A .pvd carries its images along; a .toml is just the settings.
+        let bundle = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pvd"));
+        let result = if bundle {
+            pv_design::bundle::save(&d, self.bundle_dir.as_deref(), path).map_err(|e| e.to_string())
+        } else {
+            std::fs::write(path, pv_design::to_toml(&d)).map_err(|e| e.to_string())
+        };
+        match result {
+            Ok(()) if bundle => {
+                // Reopen it, so asset paths point into the saved bundle.
+                self.load_design_file(path);
+                self.info(format!("Saved {}", path.display()));
+            }
             Ok(()) => {
                 self.design.meta.name = d.meta.name;
                 self.design_source = DesignSource::File(path.to_path_buf());

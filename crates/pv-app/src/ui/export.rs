@@ -390,6 +390,8 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
             font: cx.transport.font().cloned().unwrap_or_else(pv_audio::builtin_font),
             track_visible: s.shown(),
             track_muted: s.silenced(),
+            track_colors: s.track_colors.clone(),
+            track_order: s.track_order.clone(),
             sequence: cx.transport.options(),
             volume: cx.transport.volume(),
             settings: st.export.settings(s.loop_range),
