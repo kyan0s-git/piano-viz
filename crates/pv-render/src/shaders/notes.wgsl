@@ -86,8 +86,10 @@ fn fs(in: NoteOut) -> @location(0) vec4f {
     let boost = mix(1.0, g.note_b.w, in.color.a);
     let fill = in.color.rgb * shade * boost;
 
-    // Border: the band within border px of the edge.
-    let inner_a = clamp(0.5 - (d + g.note_a.y), 0.0, 1.0);
+    // Border: the band within border px of the edge, at most a fifth of the
+    // note across, so short notes (grace notes, black MIDI) keep their color.
+    let bw = min(g.note_a.y, 0.4 * min(half.x, half.y));
+    let inner_a = clamp(0.5 - (d + bw), 0.0, 1.0);
     let bc = g.border_color;
     let ring = max(body_a - inner_a, 0.0) * bc.a;
     var out = vec4f(fill * inner_a + bc.rgb * g.note_a.w * boost * ring, inner_a + ring);

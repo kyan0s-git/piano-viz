@@ -194,6 +194,21 @@ fn truncated_file_keeps_what_parsed() {
 }
 
 #[test]
+fn corrupt_event_keeps_the_notes_before_it() {
+    let t: Vec<Event> = (0..20)
+        .flat_map(|i| [(i * Q, note_on(0, 60, 90)), (i * Q + Q / 2, note_off(0, 60))])
+        .collect();
+    let mut bytes = smf(1, TPQN, &[t], Ending::EndOfTrack);
+    // Halfway through the track, a meta event claiming more bytes than the
+    // track holds: unreadable from there on.
+    let at = bytes.len() / 2;
+    let at = at - (at - 22) % 4; // every event here is delta(2) + 3 bytes, after 22 header bytes
+    bytes.splice(at.., [0x00, 0xFF, 0x01, 0x7F, b'x']);
+    let s = parse(&bytes);
+    assert!(s.notes.len() >= 5, "kept {}", s.notes.len());
+}
+
+#[test]
 fn smpte_division_ignores_tempo() {
     // Division 0xE728: -25 fps, 40 ticks per frame => 1000 ticks per second.
     let t = vec![(0, tempo(250_000)), (1000, note_on(0, 60, 90)), (2000, note_off(0, 60))];

@@ -69,6 +69,8 @@ pub struct State {
     presentation: bool,
     quit: bool,
     live: live::Live,
+    /// A MIDI file being parsed off the UI thread: big files take seconds.
+    loading: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Score, pv_midi::MidiError>>)>,
 }
 
 impl ApplicationHandler for App {
@@ -115,6 +117,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
+        s.finish_loading();
         // Redraw continuously only while something moves. Otherwise sleep
         // until input arrives or egui asked for a repaint at a set time
         // (an animation, a tooltip, a message expiring).
@@ -218,6 +221,7 @@ impl State {
             presentation: false,
             quit: false,
             live: live::Live::new(),
+            loading: None,
         };
         s.preview.renderer.set_score(&s.gpu, s.session.score.clone());
         if let Some(p) = open {
@@ -231,10 +235,20 @@ impl State {
         let ext =
             path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
-            "mid" | "midi" | "smf" | "kar" => match pv_midi::load(path) {
-                Ok(score) => self.load_score(score, path),
-                Err(e) => self.session.error(e.to_string()),
-            },
+            "mid" | "midi" | "smf" | "kar" => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let p = path.to_path_buf();
+                let wake = self.window.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(pv_midi::load(&p));
+                    wake.request_redraw();
+                });
+                let name =
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.session.info(format!("Opening {name}…"));
+                // A newer request replaces an older one still parsing.
+                self.loading = Some((path.to_path_buf(), rx));
+            }
             "toml" => self.session.load_design_file(path),
             "sf2" => match pv_audio::load_font(path) {
                 Ok(font) => {
@@ -254,12 +268,32 @@ impl State {
         self.ui.hint_dismissed = true;
     }
 
+    /// Take a background parse's result once it is ready.
+    fn finish_loading(&mut self) {
+        let Some((path, rx)) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok(result) => {
+                let path = path.clone();
+                self.loading = None;
+                match result {
+                    Ok(score) => self.load_score(score, &path),
+                    Err(e) => self.session.error(e.to_string()),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.loading = None,
+        }
+    }
+
     fn load_score(&mut self, score: Score, path: &Path) {
         let name = score.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
             path.file_stem().map_or("Untitled".into(), |s| s.to_string_lossy().into_owned())
         });
         self.session.set_score(score, &name);
         self.preview.renderer.set_score(&self.gpu, self.session.score.clone());
+        if let Some(note) = self.preview.renderer.density_note() {
+            self.session.info(note);
+        }
         self.transport.set_score(&self.session.score, &self.session.silenced());
         self.ui.midi_path = Some(path.to_path_buf());
         self.window.set_title(&format!("{name} — piano-viz"));

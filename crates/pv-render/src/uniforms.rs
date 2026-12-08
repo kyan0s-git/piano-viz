@@ -36,6 +36,8 @@ pub struct Globals {
     pub bg_image: [f32; 4],
     pub stops: [[f32; 4]; MAX_STOPS],
     pub palette: [[f32; 4]; MAX_PALETTE],
+    /// x: index in the score of the first note in the GPU's note buffer.
+    pub notes: [u32; 4],
 }
 
 #[repr(C)]
@@ -225,6 +227,7 @@ pub fn globals(d: &Design, f: &Frame, keys: &KeyLayout, image_aspect: Option<f32
         ],
         stops,
         palette,
+        notes: [0; 4],
     }
 }
 
@@ -353,7 +356,7 @@ mod tests {
         ] {
             assert_eq!(size % 16, 0, "{name} is {size} bytes");
         }
-        assert_eq!(std::mem::size_of::<Globals>(), 18 * 16 + (MAX_STOPS + MAX_PALETTE) * 16);
+        assert_eq!(std::mem::size_of::<Globals>(), 19 * 16 + (MAX_STOPS + MAX_PALETTE) * 16);
     }
 
     #[test]

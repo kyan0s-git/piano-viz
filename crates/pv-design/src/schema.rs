@@ -746,7 +746,56 @@ impl Design {
         if self.notes.color.palette.is_empty() {
             self.notes.color.palette.push(Color::rgb(0xff, 0x7a, 0x2e));
         }
+        self.finite_everywhere(&mut notes);
         notes
+    }
+
+    /// Every other number: finite and of sane size, so no setting can put
+    /// NaN or infinity into the renderer. A bad value takes the default's.
+    fn finite_everywhere(&mut self, out: &mut Vec<String>) {
+        fn walk(v: &mut toml::Value, d: Option<&toml::Value>, path: &str, out: &mut Vec<String>) {
+            match v {
+                toml::Value::Float(f) => {
+                    let fallback = match d {
+                        Some(toml::Value::Float(x)) if x.is_finite() => *x,
+                        _ => 0.0,
+                    };
+                    let c = if f.is_finite() { f.clamp(-LIMIT, LIMIT) } else { fallback };
+                    if c != *f {
+                        out.push(format!("{path} = {f} is out of range; using {c}"));
+                        *f = c;
+                    }
+                }
+                toml::Value::Table(t) => {
+                    for (k, v) in t.iter_mut() {
+                        let dk = d.and_then(|d| d.get(k.as_str()));
+                        walk(
+                            v,
+                            dk,
+                            &format!("{path}{}{k}", if path.is_empty() { "" } else { "." }),
+                            out,
+                        );
+                    }
+                }
+                toml::Value::Array(a) => {
+                    for (i, v) in a.iter_mut().enumerate() {
+                        let di = d.and_then(|d| d.get(i));
+                        walk(v, di, &format!("{path}[{i}]"), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        const LIMIT: f64 = 1e6;
+        let Ok(mut v) = toml::Value::try_from(&*self) else { return };
+        let d = toml::Value::try_from(Design::default()).ok();
+        let before = out.len();
+        walk(&mut v, d.as_ref(), "", out);
+        if out.len() > before
+            && let Ok(fixed) = v.try_into()
+        {
+            *self = fixed;
+        }
     }
 }
 

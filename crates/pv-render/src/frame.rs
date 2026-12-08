@@ -7,7 +7,7 @@ use pv_core::{Note, NoteTable, flags};
 use pv_design::Design;
 
 /// Seconds a key's light takes to fade after release.
-const RELEASE_FADE: f32 = 0.35;
+pub const RELEASE_FADE: f32 = 0.35;
 
 #[inline]
 fn drawable(n: &Note, visible: &[bool], layout: &KeyLayout) -> bool {

@@ -21,6 +21,7 @@ struct Globals {
     bg_image: vec4f,     // fit, image aspect, has image, unused
     stops: array<vec4f, 8>,     // rgb + position
     palette: array<vec4f, 16>,
+    notes: vec4u,        // score index of notes[0] (the buffer holds a window of a huge score)
 }
 
 struct Note {

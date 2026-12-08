@@ -190,22 +190,6 @@ pub fn export(
             muted: TrackMask::from_muted(&job.track_muted),
             volume: job.volume,
         };
-        let mut cancelled = false;
-        let pcm = offline::render(&job.score, &job.font, &opts, t0, t1, |f| {
-            let p = Progress {
-                stage: Stage::Audio,
-                frame: (f as f64 * total as f64) as u64,
-                total,
-                elapsed: started.elapsed(),
-                eta: None,
-                preview: None,
-            };
-            cancelled |= !progress(&p);
-        })
-        .map_err(|e| ExportError::Audio(e.to_string()))?;
-        if cancelled {
-            return Err(ExportError::Cancelled);
-        }
         let path = if s.preset == Preset::PngSequence {
             std::fs::create_dir_all(&s.output).map_err(|e| io(&s.output, e))?;
             s.output.join("audio.wav")
@@ -217,8 +201,31 @@ pub fn export(
             ))
         };
         let f = std::fs::File::create(&path).map_err(|e| io(&path, e))?;
-        pv_audio::wav::write_f32(std::io::BufWriter::new(f), &pcm, 2, s.sample_rate)
-            .map_err(|e| io(&path, e))?;
+        let mut cancelled = false;
+        offline::render_wav(
+            &job.score,
+            &job.font,
+            &opts,
+            t0,
+            t1,
+            |f| {
+                let p = Progress {
+                    stage: Stage::Audio,
+                    frame: (f as f64 * total as f64) as u64,
+                    total,
+                    elapsed: started.elapsed(),
+                    eta: None,
+                    preview: None,
+                };
+                cancelled |= !progress(&p);
+            },
+            std::io::BufWriter::new(f),
+        )
+        .map_err(|e| ExportError::Audio(e.to_string()))?;
+        if cancelled {
+            let _ = std::fs::remove_file(&path);
+            return Err(ExportError::Cancelled);
+        }
         Some(path)
     } else {
         None
@@ -250,12 +257,16 @@ pub fn export(
     let mut writer = Writer::start(sink, s.width, s.height);
 
     // ── Frames ──
+    gpu.check_size(s.width, s.height).map_err(ExportError::Invalid)?;
     let mut renderer =
         Renderer::new(gpu, pv_render::CAPTURE_FORMAT, s.width, s.height, s.supersample);
     renderer.set_score(gpu, job.score.clone());
     let warnings = renderer.set_design(gpu, &job.design, job.bundle_dir.as_deref());
     for w in warnings {
         eprintln!("warning: {w}");
+    }
+    if let Some(note) = renderer.density_note() {
+        eprintln!("note: {note}");
     }
     renderer.set_track_visibility(gpu, &job.track_visible);
     let target = Offscreen::new(gpu, s.width, s.height);

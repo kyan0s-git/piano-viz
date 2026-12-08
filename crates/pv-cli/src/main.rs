@@ -168,8 +168,11 @@ impl Format {
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
     let (w, h) = s.split_once(['x', 'X']).ok_or("expected WIDTHxHEIGHT, e.g. 1920x1080")?;
-    let w = w.trim().parse().map_err(|_| "bad width")?;
-    let h = h.trim().parse().map_err(|_| "bad height")?;
+    let w: u32 = w.trim().parse().map_err(|_| "bad width")?;
+    let h: u32 = h.trim().parse().map_err(|_| "bad height")?;
+    if w == 0 || h == 0 {
+        return Err("width and height must be at least 1".into());
+    }
     Ok((w, h))
 }
 
@@ -230,9 +233,9 @@ fn run(cli: Cli) -> Result<()> {
             };
             let t = std::time::Instant::now();
             let end = score.duration + 2.0;
-            let pcm = pv_audio::offline::render(&score, &font, &opts, 0.0, end, |_| {})?;
             let f = std::fs::File::create(&output).with_context(|| output.display().to_string())?;
-            pv_audio::wav::write_f32(std::io::BufWriter::new(f), &pcm, 2, sample_rate)?;
+            let w = std::io::BufWriter::new(f);
+            pv_audio::offline::render_wav(&score, &font, &opts, 0.0, end, |_| {}, w)?;
             eprintln!(
                 "wrote {} ({end:.1} s of audio in {:.2} s)",
                 output.display(),
@@ -396,10 +399,14 @@ fn still(midi: &str, at: f64, output: &Path, look: &LookOpts, alpha: bool) -> Re
     let score = Arc::new(load_score(midi)?);
     let (design, bundle_dir) = load_design(&look.design)?;
     let (w, h) = look.size;
+    gpu.check_size(w, h).map_err(anyhow::Error::msg)?;
     let mut r = Renderer::new(&gpu, pv_render::CAPTURE_FORMAT, w, h, look.ss);
     r.set_score(&gpu, score.clone());
     for warn in r.set_design(&gpu, &design, bundle_dir.as_deref()) {
         eprintln!("design: {warn}");
+    }
+    if let Some(note) = r.density_note() {
+        eprintln!("note: {note}");
     }
     r.set_track_visibility(&gpu, &visibility(&score, &look.hide));
     let img = render_image(
