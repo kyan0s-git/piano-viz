@@ -86,6 +86,11 @@ pub struct Job {
     pub font: Arc<SoundFont>,
     pub track_visible: Vec<bool>,
     pub track_muted: Vec<bool>,
+    /// Per-track color overrides; `None` takes the Design's palette.
+    pub track_colors: Vec<Option<pv_design::Color>>,
+    /// Display order of tracks, which decides who gets which palette color.
+    /// Empty: file order.
+    pub track_order: Vec<usize>,
     pub sequence: SequenceOptions,
     pub volume: f32,
     pub settings: Settings,
@@ -268,6 +273,8 @@ pub fn export(
     if let Some(note) = renderer.density_note() {
         eprintln!("note: {note}");
     }
+    renderer.set_track_order(gpu, &job.track_order);
+    renderer.set_track_colors(gpu, &job.track_colors);
     renderer.set_track_visibility(gpu, &job.track_visible);
     let target = Offscreen::new(gpu, s.width, s.height);
     let mut ring = Ring::new(gpu, s.width, s.height);

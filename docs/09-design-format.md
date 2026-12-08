@@ -26,9 +26,18 @@ for effect variants with `#[serde(tag = "type")]`.
 
 ## Bundle layout
 
-A Design is a single `.toml` file, or a directory holding `design.toml` plus
-its assets. (Zipped `.pvd` bundles for distribution are planned; v1 reads
-directories, which keeps a zip library out of the binary until it's needed.)
+A Design is a single `.toml` file, a directory holding `design.toml` plus
+its assets, or the same packed into one `.pvd` file (a zip) for sharing.
+"Save Design as" writes a `.pvd` by default, gathering the images the
+Design uses into `assets/`. A `.pvd` zipped by hand from its folder works
+too, top folder and all.
+
+The zip reader is about a hundred lines in `pv-design/src/bundle.rs`
+(stored and deflated entries, using the inflater already built for PNGs),
+so no zip library comes along. Opening a `.pvd` unpacks it into a cache
+folder named by its contents and loads that folder. Every entry name is
+checked for escapes, the total is capped at 256 MB and 256 files, and
+checksums are verified.
 
 ```
 ember-classic.pvd/

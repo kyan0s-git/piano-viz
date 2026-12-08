@@ -327,6 +327,8 @@ fn render(gpu: &Gpu, midi: &str, out: &Path, opts: &RenderOpts) -> Result<()> {
     let job = Job {
         track_visible: visible.clone(),
         track_muted: visible.iter().map(|v| !v).collect(),
+        track_colors: Vec::new(),
+        track_order: Vec::new(),
         sequence: pv_audio::SequenceOptions {
             force_piano: !opts.all_instruments,
             skip_percussion: !pv_audio::has_drums(&font),

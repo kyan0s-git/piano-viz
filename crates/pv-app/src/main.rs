@@ -271,7 +271,7 @@ impl State {
                 // A newer request replaces an older one still parsing.
                 self.loading = Some((path.to_path_buf(), rx));
             }
-            "toml" => self.session.load_design_file(path),
+            "toml" | "pvd" => self.session.load_design_file(path),
             "sf2" => match pv_audio::load_font(path) {
                 Ok(font) => {
                     self.transport.set_font(font, &self.session.score);
@@ -283,7 +283,7 @@ impl State {
                 self.session.load_design_file(path)
             }
             _ => self.session.error(format!(
-                "Can't open {}: expected a .mid, a Design, or a .sf2",
+                "Can't open {}: expected a .mid, a Design (.pvd or .toml) or a .sf2",
                 path.display()
             )),
         }
@@ -677,18 +677,20 @@ impl State {
                 }
             }
             Action::OpenDesign => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Design", &["toml"]).pick_file()
+                if let Some(p) =
+                    rfd::FileDialog::new().add_filter("Design", &["pvd", "toml"]).pick_file()
                 {
                     self.session.load_design_file(&p);
                 }
             }
             Action::SaveDesign => {
                 let name = format!(
-                    "{}.toml",
+                    "{}.pvd",
                     self.session.design.meta.name.to_lowercase().replace(' ', "-")
                 );
                 if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Design", &["toml"])
+                    .add_filter("Design bundle, with its images", &["pvd"])
+                    .add_filter("Design settings only", &["toml"])
                     .set_file_name(name)
                     .save_file()
                 {
@@ -830,6 +832,9 @@ impl State {
                 self.preview.renderer.set_track_visibility(&self.gpu, &[true]);
             } else {
                 self.preview.renderer.set_track_visibility(&self.gpu, &s.shown());
+            }
+            if !self.live.active {
+                self.preview.renderer.set_track_order(&self.gpu, &s.track_order);
             }
             self.preview.renderer.set_track_colors(&self.gpu, &s.track_colors);
             self.transport.set_muted(&s.silenced());

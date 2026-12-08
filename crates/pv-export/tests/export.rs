@@ -34,6 +34,8 @@ fn job(settings: Settings) -> Job {
     Job {
         track_visible: vec![true; score.tracks.len()],
         track_muted: vec![false; score.tracks.len()],
+        track_colors: Vec::new(),
+        track_order: Vec::new(),
         score,
         design: Design::default(),
         bundle_dir: None,
@@ -105,6 +107,39 @@ fn exported_frames_match_preview_exactly() {
         let exported = pv_render::decode_image(&bytes).unwrap().2;
         assert!(preview == exported, "frame {n} differs from the preview at t={t}");
     }
+}
+
+#[test]
+fn track_colors_and_order_reach_the_export() {
+    // A color picked for a track, and the track order that assigns the
+    // palette, are part of what the preview shows, so the export has them.
+    let Some(gpu) = gpu() else { return };
+    let dir = scratch("track-colors");
+    let s = small(Preset::PngSequence, dir.clone());
+    let mut j = job(s.clone());
+    let n = j.score.tracks.len();
+    let mut colors = vec![None; n];
+    let (first, _) = j.score.visible_tracks().next().unwrap();
+    colors[first] = Some(pv_design::Color::rgb(0x20, 0xff, 0x40));
+    let mut order: Vec<usize> = j.score.visible_tracks().map(|(i, _)| i).collect();
+    order.reverse();
+    j.track_colors = colors.clone();
+    j.track_order = order.clone();
+    export(gpu, &j, |_| true).unwrap();
+
+    let mut r = Renderer::new(gpu, pv_render::CAPTURE_FORMAT, s.width, s.height, s.supersample);
+    r.set_score(gpu, j.score.clone());
+    r.set_design(gpu, &j.design, None);
+    let target = Offscreen::new(gpu, s.width, s.height);
+    let t = FrameClock::at(s.fps, s.start, 10).now();
+    let plain = render_image(gpu, &mut r, &target, FrameParams { time: t, frame: 0, alpha: false });
+    r.set_track_order(gpu, &order);
+    r.set_track_colors(gpu, &colors);
+    let styled =
+        render_image(gpu, &mut r, &target, FrameParams { time: t, frame: 0, alpha: false });
+    assert!(plain != styled, "the override should change the picture");
+    let bytes = std::fs::read(dir.join("frame_000010.png")).unwrap();
+    assert!(pv_render::decode_image(&bytes).unwrap().2 == styled, "export lost the track colors");
 }
 
 #[test]

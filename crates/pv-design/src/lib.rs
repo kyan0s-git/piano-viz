@@ -2,6 +2,7 @@
 //!
 //! See docs/09-design-format.md.
 
+pub mod bundle;
 mod color;
 mod schema;
 
@@ -18,6 +19,8 @@ pub enum DesignError {
     Parse(String),
     #[error("asset path {0:?} must stay inside the Design bundle")]
     AssetEscape(String),
+    #[error("Design bundle: {0}")]
+    Bundle(String),
 }
 
 /// A parsed Design plus everything worth telling the user about it.
@@ -61,6 +64,9 @@ pub fn from_toml(src: &str) -> Result<Loaded, DesignError> {
 /// Load a Design from a `design.toml` file or a bundle directory holding one.
 pub fn load(path: impl AsRef<Path>) -> Result<Loaded, DesignError> {
     let path = path.as_ref();
+    if path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pvd")) {
+        return bundle::open(path);
+    }
     let (file, dir) = if path.is_dir() {
         (path.join("design.toml"), path.to_path_buf())
     } else {
