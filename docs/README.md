@@ -18,6 +18,7 @@ after that each document stands alone.
 | 11 | [Performance](11-performance.md) | Budgets and how we hold them |
 | 12 | [Testing](12-testing.md) | Golden images, determinism, fuzzing |
 | 13 | [Roadmap](13-roadmap.md) | Milestones and ordering |
+| 14 | [Accuracy](14-accuracy.md) | Measured against recordings of real performances |
 
 ## The three decisions everything else follows from
 

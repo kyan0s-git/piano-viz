@@ -64,6 +64,26 @@ impl Score {
         self.tracks.iter().enumerate().filter(|(_, t)| t.note_count > 0 && t.channel != Some(9))
     }
 
+    /// Marks which hand plays each note ([`flags::LEFT_HAND`]).
+    ///
+    /// Two note tracks are taken as the two hands, the lower one left.
+    /// Otherwise the hands are inferred from the music.
+    pub fn assign_hands(&mut self) {
+        let two: Vec<_> = self.visible_tracks().take(3).collect();
+        if let [(a, ta), (b, tb)] = two[..] {
+            let mid = |t: &TrackInfo| t.pitch_range.map_or(120, |(lo, hi)| lo as u32 + hi as u32);
+            let left = if mid(ta) <= mid(tb) { a } else { b };
+            for n in self.notes.as_mut_slice() {
+                n.flags &= !flags::LEFT_HAND;
+                if n.track as usize == left.min(255) {
+                    n.flags |= flags::LEFT_HAND;
+                }
+            }
+        } else {
+            crate::hands::separate(self.notes.as_mut_slice());
+        }
+    }
+
     /// A pitch that separates left hand from right, for hand-based coloring.
     ///
     /// Near middle C unless there is a clear gap elsewhere: each semitone

@@ -178,15 +178,28 @@ pub struct Player {
     position: f64,
     pub muted: TrackMask,
     pub speed: f64,
+    /// Velocity remapping applied to every note-on (identity by default).
+    pub velocity: [u8; 128],
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { cursor: 0, position: 0.0, muted: TrackMask::default(), speed: 1.0 }
+        Self {
+            cursor: 0,
+            position: 0.0,
+            muted: TrackMask::default(),
+            speed: 1.0,
+            velocity: crate::tone::velocity_table(1.0),
+        }
     }
 }
 
 impl Player {
+    /// A player that remaps note-on velocities through `velocity`.
+    pub fn with_velocity(velocity: [u8; 128]) -> Self {
+        Self { velocity, ..Self::default() }
+    }
+
     pub fn position(&self) -> u64 {
         self.position as u64
     }
@@ -251,7 +264,11 @@ impl Player {
                 // Muted tracks still get their note-offs, so muting mid-note
                 // never leaves a key stuck.
                 if !self.muted.contains(track) {
-                    synth.note_on(channel as i32, key as i32, velocity as i32);
+                    synth.note_on(
+                        channel as i32,
+                        key as i32,
+                        self.velocity[velocity as usize & 127] as i32,
+                    );
                 }
             }
             EventKind::NoteOff { channel, key } => synth.note_off(channel as i32, key as i32),

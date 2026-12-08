@@ -82,7 +82,6 @@ fn missing_note_off_clamps_to_track_end() {
     let s = parse(&smf(1, TPQN, &[t], Ending::EndOfTrack));
     let n = s.notes.as_slice()[0];
     assert!(close(n.duration, 2.0), "{n:?}");
-    assert!(n.has(flags::CLAMPED));
     assert!(s.warnings.iter().any(|w| w.contains("no note-off")));
 }
 

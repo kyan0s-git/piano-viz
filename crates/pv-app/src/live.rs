@@ -300,6 +300,13 @@ impl Recorder {
                 });
             }
         }
+        // Live input changes under the inference every frame, which would
+        // make notes flicker between hands; a fixed split stays put.
+        for n in &mut notes {
+            if n.pitch < 60 {
+                n.flags |= flags::LEFT_HAND;
+            }
+        }
         let count = notes.len() as u32;
         Arc::new(Score {
             notes: NoteTable::new(notes),
@@ -346,7 +353,7 @@ impl Recorder {
         let end = notes.iter().map(|n| n.end() + n.sustain).fold(0.0, f32::max);
         let range =
             notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
-        Some(Score {
+        let mut score = Score {
             notes: NoteTable::new(notes),
             controls,
             tracks: vec![TrackInfo {
@@ -360,7 +367,9 @@ impl Recorder {
             duration: end as f64 + 0.5,
             title: Some("Live recording".into()),
             ..Default::default()
-        })
+        };
+        score.assign_hands();
+        Some(score)
     }
 }
 

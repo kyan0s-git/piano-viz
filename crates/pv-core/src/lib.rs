@@ -3,6 +3,7 @@
 //! No GPU, audio, or OS dependencies live here, so everything in this crate
 //! builds and tests without a graphics device or sound card.
 
+pub mod hands;
 mod note;
 mod score;
 mod tempo;

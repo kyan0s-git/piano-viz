@@ -6,8 +6,8 @@ pub mod flags {
     pub const PEDAL: u8 = 1 << 0;
     /// Pitch is a black key.
     pub const BLACK: u8 = 1 << 1;
-    /// No note-off was found; the note was clamped to the end of its track.
-    pub const CLAMPED: u8 = 1 << 2;
+    /// Played by the left hand: from the track layout, or inferred.
+    pub const LEFT_HAND: u8 = 1 << 2;
     /// Channel 10 percussion: audible, but never drawn on the keyboard.
     pub const PERCUSSION: u8 = 1 << 3;
     pub const CHANNEL_SHIFT: u8 = 4;
@@ -74,6 +74,11 @@ impl NoteTable {
     #[inline]
     pub fn as_slice(&self) -> &[Note] {
         &self.notes
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [Note] {
+        &mut self.notes
     }
 
     #[inline]

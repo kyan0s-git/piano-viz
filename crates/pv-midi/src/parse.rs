@@ -243,9 +243,6 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
             if is_black_key(r.pitch) {
                 f |= flags::BLACK;
             }
-            if r.clamped {
-                f |= flags::CLAMPED;
-            }
             if r.channel == PERCUSSION_CHANNEL {
                 f |= flags::PERCUSSION;
             }
@@ -290,7 +287,7 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
     let duration =
         notes.iter().map(|n| (n.end() + n.sustain) as f64).fold(tempo.seconds(last_tick), f64::max);
 
-    Ok(Score {
+    let mut score = Score {
         notes: NoteTable::new(notes),
         controls,
         tempo,
@@ -299,7 +296,9 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
         title,
         copyright,
         warnings,
-    })
+    };
+    score.assign_hands();
+    Ok(score)
 }
 
 /// Extends notes released while the sustain pedal is down, up to the pedal

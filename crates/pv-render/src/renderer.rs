@@ -213,7 +213,7 @@ impl Renderer {
             bg_view,
             scene_bg,
             targets,
-            globals: uniforms::globals(&design, &frame, &layout, 60, None),
+            globals: uniforms::globals(&design, &frame, &layout, None),
             post: PostGpu::default(),
             score,
             design,
@@ -438,16 +438,10 @@ impl Renderer {
             &self.score.notes,
             self.design.keyboard.black_width_ratio,
         );
-        self.globals = uniforms::globals(
-            &self.design,
-            &self.frame,
-            &self.layout,
-            self.score.suggested_split(),
-            self.image_aspect,
-        );
+        self.globals =
+            uniforms::globals(&self.design, &self.frame, &self.layout, self.image_aspect);
         self.globals.view[3] = ss as f32;
-        // Piano MIDI usually has one track per hand; when it does, the
-        // tracks say which hand played what far better than any pitch split.
+        // With one track per hand, the track list shows each hand's color.
         self.hands = None;
         if self.design.notes.color.source == pv_design::ColorSource::Hand
             && self.design.notes.color.split.is_none()
@@ -458,7 +452,6 @@ impl Renderer {
                     t.pitch_range.map_or(60, |(lo, hi)| lo as u32 + hi as u32)
                 };
                 self.hands = Some(if mid(ta) <= mid(tb) { (a, b) } else { (b, a) });
-                self.globals.keys[2] = 0; // color by track
             }
         }
         let (p, life) = uniforms::particles(&self.design);

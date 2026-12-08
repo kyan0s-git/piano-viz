@@ -2,7 +2,7 @@
 //! as playback, so the exported audio is what was auditioned.
 
 use crate::sequencer::{Player, Sequence, SequenceOptions, TrackMask};
-use crate::{AudioError, limit, new_synth};
+use crate::{AudioError, Voicing, limit, new_synth};
 use pv_core::Score;
 use rustysynth::SoundFont;
 use std::sync::Arc;
@@ -38,9 +38,11 @@ pub fn render(
 ) -> Result<Vec<f32>, AudioError> {
     let sr = opts.sample_rate;
     let mut synth = new_synth(font, sr)?;
+    let mut voicing = Voicing::for_font(font, sr);
     let seq = Sequence::new(score, sr, opts.sequence);
     let mut player = Player::default();
     player.muted = opts.muted;
+    player.velocity = voicing.velocity;
     let from = (start.max(0.0) * sr as f64).round() as u64;
     player.seek(&seq, &mut synth, from, &seq.chase(from));
 
@@ -52,6 +54,7 @@ pub fn render(
     while done < total {
         let n = BLOCK.min(total - done);
         player.render(&seq, &mut synth, &mut l[..n], &mut r[..n]);
+        voicing.process(&mut l[..n], &mut r[..n]);
         for i in 0..n {
             out.push(limit(l[i] * opts.volume));
             out.push(limit(r[i] * opts.volume));

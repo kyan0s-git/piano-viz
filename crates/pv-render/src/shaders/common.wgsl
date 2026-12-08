@@ -4,7 +4,7 @@ struct Globals {
     size: vec4f,         // w, h, 1/w, 1/h  (render target, supersampled)
     view: vec4f,         // time, px (pixels per 1080p pixel), frame, supersample
     geo: vec4f,       // keyboard bottom y, keyboard height, pixels per second, dir (+1 falling, -1 rising)
-    camera: vec4f,       // offset x, offset y, zoom, hand split pitch
+    camera: vec4f,       // offset x, offset y, zoom, hand split pitch (< 0: per-note hand flag)
     keys: vec4u,         // lo, hi, color source, palette length
     note_a: vec4f,       // corner radius px, border px, opacity, intensity
     note_b: vec4f,       // gradient mode, falloff, margin px, active boost
@@ -48,6 +48,7 @@ struct Key {
 
 const FLAG_PEDAL: u32 = 1u;
 const FLAG_BLACK: u32 = 2u;
+const FLAG_LEFT: u32 = 4u;
 const FLAG_PERCUSSION: u32 = 8u;
 
 fn n_pitch(n: Note) -> u32 { return n.packed & 0xffu; }
@@ -77,7 +78,10 @@ fn note_color(n: Note) -> vec3f {
     switch g.keys.z {
         case 0u: { c = tracks[n_track(n)].rgb; }
         case 1u: { c = palette(n_channel(n)); }
-        case 2u: { c = palette(select(1u, 0u, f32(p) < g.camera.w)); }
+        case 2u: {
+            let left = select(f32(p) < g.camera.w, (n_flags(n) & FLAG_LEFT) != 0u, g.camera.w < 0.0);
+            c = palette(select(1u, 0u, left));
+        }
         case 3u: { c = palette(p % 12u); }
         case 5u: {
             let len = max(g.keys.w, 1u);

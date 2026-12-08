@@ -157,7 +157,8 @@ pub enum GradientDir {
 pub enum ColorSource {
     Track,
     Channel,
-    /// Left of the split point uses palette[0], right uses palette[1].
+    /// Left hand uses palette[0], right palette[1]. Hands come from the
+    /// tracks, or are inferred, unless `split` fixes a pitch between them.
     Hand,
     /// One palette entry per semitone of the octave.
     PitchClass,
@@ -173,7 +174,7 @@ pub struct NoteColor {
     pub palette: Vec<Color>,
     /// How much MIDI velocity scales brightness, 0..1.
     pub velocity_brightness: f32,
-    /// Hand split pitch; `None` picks one from the music.
+    /// Hand split pitch; `None` follows each hand through the music.
     pub split: Option<u8>,
     /// Multiply black-key notes by this, so they read as black keys.
     pub black_key_shade: f32,
