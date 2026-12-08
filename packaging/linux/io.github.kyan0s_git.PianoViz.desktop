@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=piano-viz
+GenericName=Piano MIDI visualizer
+Comment=Turn piano MIDI into falling-note video, previewed live and rendered to file
+Exec=piano-viz %f
+Icon=io.github.kyan0s_git.PianoViz
+Terminal=false
+Categories=AudioVideo;Audio;Video;Music;
+Keywords=piano;midi;visualizer;synthesia;video;
+MimeType=audio/midi;audio/x-midi;
+StartupWMClass=piano-viz

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kyan0s_git.PianoViz</id>
+  <name>piano-viz</name>
+  <summary>Turn piano MIDI into falling-note video</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>
+      Load a MIDI file and watch it fall onto a lit keyboard, with sparks,
+      glow and a built-in piano, then export it to video. Play a MIDI
+      keyboard and the visuals follow, or play along with a piece.
+    </p>
+    <ul>
+      <li>Preview and export draw the same frames, byte for byte</li>
+      <li>Shareable Designs: every color, glow and particle in one file</li>
+      <li>Video export to MP4, ProRes, WebM or PNG frames, with alpha</li>
+      <li>Live mode with MIDI keyboards, recording and play-along</li>
+    </ul>
+  </description>
+  <developer id="io.github.kyan0s_git">
+    <name>kyan0s</name>
+  </developer>
+  <launchable type="desktop-id">io.github.kyan0s_git.PianoViz.desktop</launchable>
+  <url type="homepage">https://github.com/kyan0s-git/piano-viz</url>
+  <url type="bugtracker">https://github.com/kyan0s-git/piano-viz/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/kyan0s-git/piano-viz/main/docs/images/app.jpg</image>
+      <caption>A piece playing, with the Design inspector open</caption>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>piano-viz</binary>
+    <binary>pv</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-08"/>
+  </releases>
+</component>
