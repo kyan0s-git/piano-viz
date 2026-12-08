@@ -10,6 +10,7 @@ mod widgets;
 pub use export::ExportForm;
 
 use crate::exporter::ExportRun;
+use crate::live;
 use crate::session::{DesignSource, Session};
 use crate::transport::Transport;
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -33,8 +34,11 @@ pub enum Action {
     ExitPresentation,
     Quit,
     Live(bool),
-    LiveConnect(String),
-    LiveDisconnect,
+    /// Connect a MIDI device, or disconnect it if it is connected.
+    LiveDevice(String),
+    PlayAlong(bool),
+    OpenPath(PathBuf),
+    ReduceMotion(bool),
     NoteOn(u8),
     NoteOff(u8),
     Pedal(bool),
@@ -57,6 +61,10 @@ pub struct UiState {
     thumb: Option<egui::TextureHandle>,
     /// Key held down by the mouse on the preview's keyboard, in live mode.
     mouse_key: Option<u8>,
+    pub calibrate: bool,
+    pub reduce_motion: bool,
+    last_beat: Option<i64>,
+    click_on: Option<u8>,
 }
 
 impl Default for UiState {
@@ -73,6 +81,10 @@ impl Default for UiState {
             midi_path: None,
             thumb: None,
             mouse_key: None,
+            calibrate: false,
+            reduce_motion: false,
+            last_beat: None,
+            click_on: None,
         }
     }
 }
@@ -92,10 +104,17 @@ pub struct Cx<'a> {
     pub actions: &'a mut Vec<Action>,
     pub time: f64,
     pub live: &'a mut crate::live::Live,
+    pub recent: &'a [PathBuf],
 }
 
 pub fn style(ctx: &egui::Context) {
     theme::apply(ctx);
+}
+
+/// No sliding or fading in the interface, for people who find motion
+/// uncomfortable. The preview's camera shake and drift go too.
+pub fn set_reduce_motion(ctx: &egui::Context, on: bool) {
+    ctx.all_styles_mut(|s| s.animation_time = if on { 0.0 } else { 1.0 / 12.0 });
 }
 
 /// Keyboard shortcuts (docs/10-ui-ux.md). Read through egui so Ctrl-letter
@@ -110,6 +129,9 @@ fn shortcuts(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
         live_keys(ctx, st, cx);
         return;
     }
+    // With a control focused (Tab moves focus), Space, Enter and the arrows
+    // belong to it.
+    let focused = ctx.memory(|m| m.focused().is_some());
     let t = cx.time;
     let beat = 60.0 / cx.session.score.tempo.bpm_at(t);
     let dur = cx.session.score.duration;
@@ -122,6 +144,9 @@ fn shortcuts(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
         if i.consume_key(cmd, Key::Z) {
             cx.session.undo();
         }
+        if i.consume_key(cmd, Key::Q) {
+            cx.actions.push(Action::Quit);
+        }
         if i.consume_key(cmd, Key::O) {
             cx.actions.push(Action::OpenMidi);
         }
@@ -132,6 +157,22 @@ fn shortcuts(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
             cx.session.looping = !cx.session.looping;
         }
         let none = Modifiers::NONE;
+        if i.consume_key(none, Key::F3) {
+            st.hud = !st.hud;
+        }
+        if i.consume_key(none, Key::F11) {
+            cx.actions.push(Action::Presentation);
+        }
+        if i.consume_key(none, Key::Escape) {
+            cx.actions.push(Action::ExitPresentation);
+            st.export_open = false;
+        }
+        if i.consume_key(none, Key::Backslash) {
+            st.panels = !st.panels;
+        }
+        if focused {
+            return;
+        }
         if i.consume_key(none, Key::Space) {
             cx.transport.toggle();
             st.hint_dismissed = true;
@@ -172,19 +213,6 @@ fn shortcuts(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
             let start = cx.session.loop_range.map_or(0.0, |r| r.0).min(t - 0.5).max(0.0);
             cx.session.loop_range = Some((start, t));
             cx.session.looping = true;
-        }
-        if i.consume_key(none, Key::F3) {
-            st.hud = !st.hud;
-        }
-        if i.consume_key(none, Key::F11) {
-            cx.actions.push(Action::Presentation);
-        }
-        if i.consume_key(none, Key::Escape) {
-            cx.actions.push(Action::ExitPresentation);
-            st.export_open = false;
-        }
-        if i.consume_key(none, Key::Tab) {
-            st.panels = !st.panels;
         }
         let digits = [
             Key::Num1,
@@ -297,7 +325,7 @@ pub fn draw(root: &mut Ui, st: &mut UiState, cx: &mut Cx) {
             .show(root, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| sidebar(ui, cx));
+                    .show(ui, |ui| sidebar(ui, st, cx));
             });
         egui::Panel::right("design")
             .resizable(true)
@@ -315,6 +343,7 @@ pub fn draw(root: &mut Ui, st: &mut UiState, cx: &mut Cx) {
         preview(ui, st, cx);
     });
 
+    calibration(root.ctx(), st, cx);
     export::dialog(root.ctx(), st, cx);
     export::progress(root.ctx(), &mut st.thumb, cx);
 }
@@ -340,6 +369,24 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
             if menu_item(ui, "Open MIDI…", "Ctrl O") {
                 cx.actions.push(Action::OpenMidi);
             }
+            ui.add_enabled_ui(!cx.recent.is_empty(), |ui| {
+                ui.menu_button("Open recent", |ui| {
+                    for p in cx.recent {
+                        let name = p.file_name().map_or_else(
+                            || p.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        if ui
+                            .add(egui::Button::new(name).min_size(vec2(240.0, ROW)))
+                            .on_hover_text(p.display().to_string())
+                            .clicked()
+                        {
+                            cx.actions.push(Action::OpenPath(p.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
             if menu_item(ui, "Save MIDI…", "") {
                 cx.actions.push(Action::SaveMidi);
             }
@@ -358,7 +405,7 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
                 cx.actions.push(Action::BuiltinPiano);
             }
             ui.separator();
-            if menu_item(ui, "Quit", "") {
+            if menu_item(ui, "Quit", "Ctrl Q") {
                 cx.actions.push(Action::Quit);
             }
         });
@@ -375,7 +422,7 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
             });
         });
         ui.menu_button("View", |ui| {
-            if menu_item(ui, if st.panels { "Hide panels" } else { "Show panels" }, "Tab") {
+            if menu_item(ui, if st.panels { "Hide panels" } else { "Show panels" }, "\\") {
                 st.panels = !st.panels;
             }
             if menu_item(ui, if st.hud { "Hide performance" } else { "Show performance" }, "F3") {
@@ -383,6 +430,32 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
             }
             if menu_item(ui, "Presentation", "F11") {
                 cx.actions.push(Action::Presentation);
+            }
+            ui.separator();
+            ui.menu_button("Interface size", |ui| {
+                let z = ui.ctx().zoom_factor();
+                for (f, name) in [
+                    (0.9, "Small"),
+                    (1.0, "Default"),
+                    (1.15, "Large"),
+                    (1.3, "Larger"),
+                    (1.5, "Largest"),
+                ] {
+                    if ui
+                        .add(
+                            egui::Button::selectable((z - f).abs() < 0.01, name)
+                                .min_size(vec2(160.0, ROW)),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().set_zoom_factor(f);
+                        ui.close();
+                    }
+                }
+                ui.label(RichText::new("Ctrl + and Ctrl − step it too").size(12.0).color(MUTED));
+            });
+            if menu_item(ui, if st.reduce_motion { "Allow motion" } else { "Reduce motion" }, "") {
+                cx.actions.push(Action::ReduceMotion(!st.reduce_motion));
             }
         });
         ui.menu_button("Render", |ui| {
@@ -593,9 +666,9 @@ fn timeline(ui: &mut Ui, cx: &mut Cx, end: f64) {
     }
 }
 
-fn sidebar(ui: &mut Ui, cx: &mut Cx) {
+fn sidebar(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     tracks(ui, cx);
-    live_panel(ui, cx);
+    live_panel(ui, st, cx);
     design_picker(ui, cx);
     sound(ui, cx);
     ui.add_space(PAD);
@@ -716,7 +789,7 @@ fn tracks(ui: &mut Ui, cx: &mut Cx) {
     ui.spacing_mut().item_spacing.y = GAP;
 }
 
-fn live_panel(ui: &mut Ui, cx: &mut Cx) {
+fn live_panel(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     let live = &mut *cx.live;
     section_label(ui, "Live");
     ui.horizontal(|ui| {
@@ -744,39 +817,46 @@ fn live_panel(ui: &mut Ui, cx: &mut Cx) {
         }
     });
     ui.horizontal(|ui| {
-        let current = live.port.clone().unwrap_or_else(|| "No MIDI device".into());
-        let mut pick = None;
+        let connected: Vec<String> = live.connected().map(str::to_owned).collect();
+        let current = match connected.as_slice() {
+            [] => "No MIDI device".to_owned(),
+            [one] => one.clone(),
+            many => format!("{} devices", many.len()),
+        };
         egui::ComboBox::from_id_salt("midi-port")
             .width(ui.available_width() - 28.0 - GAP)
-            .selected_text(RichText::new(current).color(if live.port.is_some() {
-                TEXT
-            } else {
+            .selected_text(RichText::new(current).color(if connected.is_empty() {
                 TEXT_2
+            } else {
+                TEXT
             }))
             .show_ui(ui, |ui| {
                 if live.ports.is_empty() {
                     ui.label(RichText::new("No devices found").color(TEXT_2));
                 }
                 for p in &live.ports {
-                    if ui.selectable_label(live.port.as_deref() == Some(p), p).clicked() {
-                        pick = Some(p.clone());
+                    let on = live.is_connected(p);
+                    if ui
+                        .selectable_label(on, p)
+                        .on_hover_text(if on {
+                            "Click to disconnect"
+                        } else {
+                            "Click to connect. Several can play at once"
+                        })
+                        .clicked()
+                    {
+                        cx.actions.push(Action::LiveDevice(p.clone()));
                     }
-                }
-                if live.port.is_some() && ui.selectable_label(false, "Disconnect").clicked() {
-                    cx.actions.push(Action::LiveDisconnect);
                 }
             });
         if icons::button(ui, Icon::Refresh, false, "Look for devices again").clicked() {
             live.refresh_ports();
         }
-        if let Some(p) = pick {
-            cx.actions.push(Action::LiveConnect(p));
-        }
     });
     if !live.status.is_empty() {
         ui.label(RichText::new(&live.status).size(12.0).color(MUTED));
     }
-    if live.active {
+    if live.active && !live.play_along {
         ui.label(
             RichText::new(format!(
                 "Keys A to K play from C{}, the row above plays the black keys. Z and X change octave, Space is the pedal",
@@ -786,6 +866,55 @@ fn live_panel(ui: &mut Ui, cx: &mut Cx) {
             .color(TEXT_2),
         );
     }
+    let mut along = live.play_along;
+    if widgets::switch_row(ui, &mut along, "Play along with the piece")
+        .on_hover_text("The loaded piece falls and plays while you play over it. Your keys light in a color of their own")
+        .changed()
+    {
+        cx.actions.push(Action::PlayAlong(along));
+    }
+    egui::Grid::new("live-settings").num_columns(2).spacing([12.0, 4.0]).min_row_height(ROW).show(ui, |ui| {
+        ui.label(RichText::new("Touch").color(TEXT_2))
+            .on_hover_text("How hard you play maps to how loud it sounds. Soft suits a stiff keyboard, Hard a light one");
+        let curve = live.curve();
+        let name = live::VelocityCurve::ALL.iter().find(|c| c.0 == curve).map_or("", |c| c.1);
+        egui::ComboBox::from_id_salt("touch").width(120.0).selected_text(name).show_ui(ui, |ui| {
+            for (c, n) in live::VelocityCurve::ALL {
+                if ui.selectable_label(c == curve, n).clicked() {
+                    live.set_curve(c);
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(RichText::new("Channel").color(TEXT_2))
+            .on_hover_text("For keyboards that send each zone on its own channel");
+        let mask = live.channels();
+        let name = if mask == u16::MAX {
+            "All".to_owned()
+        } else {
+            format!("{}", mask.trailing_zeros() + 1)
+        };
+        egui::ComboBox::from_id_salt("channel").width(120.0).selected_text(name).show_ui(ui, |ui| {
+            if ui.selectable_label(mask == u16::MAX, "All").clicked() {
+                live.set_channels(u16::MAX);
+            }
+            for c in 0..16u16 {
+                if ui.selectable_label(mask == 1 << c, format!("{}", c + 1)).clicked() {
+                    live.set_channels(1 << c);
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(RichText::new("Picture").color(TEXT_2))
+            .on_hover_text("Shifts the picture against the sound, for screens that lag");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(live::Recorder::offset_text(live.visual_offset)).font(mono(12.5)));
+            if ui.button("Calibrate").clicked() {
+                st.calibrate = true;
+            }
+        });
+        ui.end_row();
+    });
     let mut low = cx.transport.low_latency();
     if widgets::switch_row(ui, &mut low, "Low latency")
         .on_hover_text("A 256-sample audio buffer: about 5 ms instead of 11, with more risk of clicks on a busy machine")
@@ -793,6 +922,80 @@ fn live_panel(ui: &mut Ui, cx: &mut Cx) {
     {
         cx.actions.push(Action::LowLatency(low));
     }
+}
+
+/// Sync picture and sound: a click every beat and a flash drawn the way
+/// live notes are. The player slides until they land together.
+fn calibration(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
+    if !st.calibrate {
+        if let Some(k) = st.click_on.take()
+            && let Some(e) = cx.transport.engine()
+        {
+            e.note_off(0, k);
+        }
+        return;
+    }
+    const BEAT: f32 = 60.0 / 90.0;
+    const CLICK: u8 = 96;
+    let live = &mut *cx.live;
+    let now = live.rec.now();
+    let beat = (now / BEAT).floor() as i64;
+    if st.last_beat != Some(beat) {
+        st.last_beat = Some(beat);
+        if let Some(e) = cx.transport.engine() {
+            e.note_off(0, CLICK);
+            e.note_on(0, CLICK, 110);
+            st.click_on = Some(CLICK);
+        }
+    }
+    // The flash as live notes are drawn: late by the output latency,
+    // shifted by the offset being tuned.
+    let lat = cx.transport.latency().unwrap_or(0.0) as f32;
+    let pt = now - lat + live.visual_offset;
+    let since = pt - (pt / BEAT).floor() * BEAT;
+    let glow = (-since * 14.0).exp();
+    let mut open = true;
+    egui::Window::new("Sync picture and sound")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new("A click plays on every beat and the key below flashes. Move the slider until the flash and the click land together").color(TEXT_2));
+            ui.add_space(16.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, CornerRadius::same(R_CARD), STAGE);
+            let key = Rect::from_center_size(r.center(), vec2(44.0, 72.0));
+            let lit = Color32::from_rgb(0xff, 0xb0, 0x70);
+            let fill = Color32::from_rgb(0x2a, 0x28, 0x25).lerp_to_gamma(lit, glow);
+            p.rect_filled(key, CornerRadius { nw: 2, ne: 2, sw: 6, se: 6 }, fill);
+            ui.add_space(16.0);
+            let mut ms = live.visual_offset * 1000.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Later").size(12.0).color(MUTED));
+                ui.spacing_mut().slider_width = 260.0;
+                if ui.add(egui::Slider::new(&mut ms, -150.0..=150.0).show_value(false).step_by(1.0)).changed() {
+                    live.visual_offset = ms / 1000.0;
+                }
+                ui.label(RichText::new("Earlier").size(12.0).color(MUTED));
+            });
+            ui.label(RichText::new(format!("Picture {}", live::Recorder::offset_text(live.visual_offset).to_lowercase())).font(mono(12.5)).color(TEXT));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(primary_button("Done")).clicked() {
+                    st.calibrate = false;
+                }
+                if ui.button("Reset").clicked() {
+                    live.visual_offset = 0.0;
+                }
+            });
+        });
+    if !open {
+        st.calibrate = false;
+    }
+    ctx.request_repaint();
 }
 
 fn design_picker(ui: &mut Ui, cx: &mut Cx) {

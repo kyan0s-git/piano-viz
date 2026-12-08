@@ -8,55 +8,162 @@
 
 use pv_audio::LiveSender;
 use pv_core::{Control, ControlKind, Note, NoteTable, Score, TrackInfo, flags, is_black_key};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Seconds of past notes kept on screen when not recording.
 const KEEP: f32 = 30.0;
 const SUSTAIN_PEDAL: u8 = 64;
+/// How often to look for devices plugged in or pulled out.
+const HOTPLUG_EVERY: Duration = Duration::from_secs(2);
+
+/// How key velocity maps to loudness, for keyboards whose action is too
+/// light or too heavy for the player.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum VelocityCurve {
+    #[default]
+    Linear,
+    /// Light touch plays louder: for stiff keyboards.
+    Soft,
+    /// It takes more force to play loud: for light keyboards.
+    Hard,
+    /// Every note at one loudness.
+    Fixed,
+}
+
+impl VelocityCurve {
+    pub const ALL: [(VelocityCurve, &'static str); 4] = [
+        (VelocityCurve::Linear, "As played"),
+        (VelocityCurve::Soft, "Soft"),
+        (VelocityCurve::Hard, "Hard"),
+        (VelocityCurve::Fixed, "Fixed"),
+    ];
+
+    pub fn apply(self, v: u8) -> u8 {
+        if v == 0 {
+            return 0;
+        }
+        let x = v.min(127) as f32 / 127.0;
+        let y = match self {
+            VelocityCurve::Linear => return v,
+            VelocityCurve::Soft => x.powf(0.6),
+            VelocityCurve::Hard => x.powf(1.6),
+            VelocityCurve::Fixed => 100.0 / 127.0,
+        };
+        (y * 127.0).round().clamp(1.0, 127.0) as u8
+    }
+
+    fn from_u8(v: u8) -> Self {
+        Self::ALL.get(v as usize).map_or(Self::Linear, |c| c.0)
+    }
+}
+
+/// What every device callback shares. The MIDI threads lock these briefly;
+/// the audio thread never does: it only drains the queue on the far side.
+struct Shared {
+    audio: Mutex<Option<LiveSender>>,
+    visual: Mutex<rtrb::Producer<(Instant, [u8; 3])>>,
+    curve: AtomicU8,
+    /// Bit n set: channel n + 1 is heard.
+    channels: AtomicU16,
+}
 
 pub struct Live {
     pub active: bool,
-    connection: Option<midir::MidiInputConnection<()>>,
+    connections: Vec<(String, midir::MidiInputConnection<()>)>,
     pub ports: Vec<String>,
-    pub port: Option<String>,
+    /// Devices the player chose: reconnected whenever they reappear.
+    wanted: Vec<String>,
     pub status: String,
-    rx: Option<rtrb::Consumer<(Instant, [u8; 3])>>,
+    rx: rtrb::Consumer<(Instant, [u8; 3])>,
+    shared: Arc<Shared>,
+    last_poll: Instant,
     pub rec: Recorder,
     /// Octave of the computer keyboard's A key, as a MIDI C.
     pub octave: u8,
     pub velocity: u8,
     /// Keys the computer keyboard or mouse is holding, so they can be released.
     pub typed: [bool; 128],
+    /// Extra delay for the picture, in seconds, from the calibration screen:
+    /// covers display latency, which can't be measured from here.
+    pub visual_offset: f32,
+    /// Keep the loaded piece falling while you play along.
+    pub play_along: bool,
 }
 
 impl Live {
     pub fn new() -> Self {
+        let (tx, rx) = rtrb::RingBuffer::new(4096);
         let mut l = Self {
             active: false,
-            connection: None,
+            connections: Vec::new(),
             ports: Vec::new(),
-            port: None,
+            wanted: Vec::new(),
             status: String::new(),
-            rx: None,
+            rx,
+            shared: Arc::new(Shared {
+                audio: Mutex::new(None),
+                visual: Mutex::new(tx),
+                curve: AtomicU8::new(0),
+                channels: AtomicU16::new(u16::MAX),
+            }),
+            last_poll: Instant::now(),
             rec: Recorder::new(),
             octave: 60,
             velocity: 96,
             typed: [false; 128],
+            visual_offset: 0.0,
+            play_along: false,
         };
         l.refresh_ports();
         l
     }
 
+    pub fn curve(&self) -> VelocityCurve {
+        VelocityCurve::from_u8(self.shared.curve.load(Ordering::Relaxed))
+    }
+
+    pub fn set_curve(&mut self, c: VelocityCurve) {
+        let i = VelocityCurve::ALL.iter().position(|x| x.0 == c).unwrap_or(0);
+        self.shared.curve.store(i as u8, Ordering::Relaxed);
+    }
+
+    /// Bit n set: MIDI channel n + 1 is heard.
+    pub fn channels(&self) -> u16 {
+        self.shared.channels.load(Ordering::Relaxed)
+    }
+
+    pub fn set_channels(&mut self, mask: u16) {
+        self.shared.channels.store(mask, Ordering::Relaxed);
+    }
+
+    /// Where device input is sent to be heard: the engine's live queue,
+    /// which changes whenever the audio device is reopened.
+    pub fn set_audio(&mut self, audio: Option<LiveSender>) {
+        if let Ok(mut a) = self.shared.audio.lock() {
+            *a = audio;
+        }
+    }
+
+    pub fn is_connected(&self, name: &str) -> bool {
+        self.connections.iter().any(|(n, _)| n == name)
+    }
+
+    pub fn connected(&self) -> impl Iterator<Item = &str> {
+        self.connections.iter().map(|(n, _)| n.as_str())
+    }
+
     pub fn refresh_ports(&mut self) {
+        self.last_poll = Instant::now();
         match midir::MidiInput::new("piano-viz") {
             Ok(mi) => {
                 self.ports = mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect();
-                if self.connection.is_none() {
-                    self.status = if self.ports.is_empty() {
-                        "No MIDI devices found".into()
-                    } else {
-                        format!("{} MIDI device(s)", self.ports.len())
+                if self.connections.is_empty() && self.wanted.is_empty() {
+                    self.status = match self.ports.len() {
+                        0 => "No MIDI devices found".into(),
+                        1 => "1 MIDI device".into(),
+                        n => format!("{n} MIDI devices"),
                     };
                 }
             }
@@ -67,10 +174,65 @@ impl Live {
         }
     }
 
-    /// Connect to a device. `audio` is the engine's live queue, owned from
-    /// here on by the device callback.
-    pub fn connect(&mut self, name: &str, audio: Option<LiveSender>) {
-        self.disconnect();
+    /// Whether the app should wake up to look for devices.
+    pub fn next_poll(&self) -> Option<Instant> {
+        (!self.wanted.is_empty()).then(|| self.last_poll + HOTPLUG_EVERY)
+    }
+
+    /// Notice devices pulled out or plugged back in. Cheap enough to call
+    /// every frame: it only looks every couple of seconds.
+    pub fn poll_hotplug(&mut self) {
+        if self.wanted.is_empty() || self.last_poll.elapsed() < HOTPLUG_EVERY {
+            return;
+        }
+        self.refresh_ports();
+        let gone: Vec<String> = self
+            .connections
+            .iter()
+            .filter(|(n, _)| !self.ports.contains(n))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in &gone {
+            if let Some(i) = self.connections.iter().position(|(n, _)| n == name) {
+                let (_, c) = self.connections.remove(i);
+                c.close();
+            }
+            self.status = format!("{name} was unplugged. It reconnects when it's back");
+        }
+        let back: Vec<String> = self
+            .wanted
+            .iter()
+            .filter(|n| self.ports.contains(n) && !self.is_connected(n))
+            .cloned()
+            .collect();
+        for name in back {
+            self.open(&name);
+        }
+    }
+
+    /// Devices to connect to whenever they're present, without entering
+    /// live mode: how the last run's choice is put back.
+    pub fn remember(&mut self, names: &[String]) {
+        self.wanted = names.to_vec();
+        self.last_poll = Instant::now() - HOTPLUG_EVERY;
+    }
+
+    pub fn wanted(&self) -> &[String] {
+        &self.wanted
+    }
+
+    /// Connect to a device, alongside any already connected.
+    pub fn connect(&mut self, name: &str) {
+        if !self.wanted.iter().any(|n| n == name) {
+            self.wanted.push(name.to_owned());
+        }
+        if !self.is_connected(name) && self.open(name) {
+            self.active = true;
+        }
+    }
+
+    fn open(&mut self, name: &str) -> bool {
+        let shared = self.shared.clone();
         let result = (|| -> Result<_, String> {
             let mut mi = midir::MidiInput::new("piano-viz").map_err(|e| e.to_string())?;
             mi.ignore(midir::Ignore::All);
@@ -78,53 +240,63 @@ impl Live {
                 .ports()
                 .into_iter()
                 .find(|p| mi.port_name(p).is_ok_and(|n| n == name))
-                .ok_or("device is gone")?;
-            let (mut tx, rx) = rtrb::RingBuffer::new(1024);
-            let mut audio = audio;
-            let conn = mi
-                .connect(
-                    &port,
-                    "piano-viz-in",
-                    move |_, msg, _| {
-                        // Channel messages only; everything else is ignored.
-                        if msg.len() < 2 || !matches!(msg[0] & 0xF0, 0x80 | 0x90 | 0xB0) {
-                            return;
-                        }
-                        let m = [msg[0], msg[1], msg.get(2).copied().unwrap_or(0)];
-                        if let Some(a) = &mut audio {
-                            a.send(m);
-                        }
-                        let _ = tx.push((Instant::now(), m));
-                    },
-                    (),
-                )
-                .map_err(|e| e.to_string())?;
-            Ok((conn, rx))
+                .ok_or("the device is gone")?;
+            mi.connect(
+                &port,
+                "piano-viz-in",
+                move |_, msg, _| {
+                    // Channel voice messages only; everything else is ignored.
+                    if msg.len() < 2 || !matches!(msg[0] & 0xF0, 0x80 | 0x90 | 0xB0) {
+                        return;
+                    }
+                    if shared.channels.load(Ordering::Relaxed) & (1 << (msg[0] & 0x0F)) == 0 {
+                        return;
+                    }
+                    let mut m = [msg[0], msg[1], msg.get(2).copied().unwrap_or(0)];
+                    if m[0] & 0xF0 == 0x90 {
+                        m[2] = VelocityCurve::from_u8(shared.curve.load(Ordering::Relaxed))
+                            .apply(m[2]);
+                    }
+                    let at = Instant::now();
+                    if let Ok(mut a) = shared.audio.lock()
+                        && let Some(a) = a.as_mut()
+                    {
+                        a.send(m);
+                    }
+                    if let Ok(mut v) = shared.visual.lock() {
+                        let _ = v.push((at, m));
+                    }
+                },
+                (),
+            )
+            .map_err(|e| e.to_string())
         })();
         match result {
-            Ok((conn, rx)) => {
-                self.connection = Some(conn);
-                self.rx = Some(rx);
-                self.port = Some(name.to_owned());
-                self.status = format!("Connected: {name}");
-                self.active = true;
+            Ok(conn) => {
+                self.connections.push((name.to_owned(), conn));
+                self.status = format!("Connected to {name}");
+                true
             }
-            Err(e) => self.status = format!("Couldn't connect: {e}"),
+            Err(e) => {
+                self.status = format!("Couldn't connect to {name}: {e}");
+                false
+            }
         }
     }
 
-    pub fn disconnect(&mut self) {
-        if let Some(c) = self.connection.take() {
+    /// Disconnect one device and stop reconnecting it.
+    pub fn disconnect(&mut self, name: &str) {
+        self.wanted.retain(|n| n != name);
+        if let Some(i) = self.connections.iter().position(|(n, _)| n == name) {
+            let (_, c) = self.connections.remove(i);
             c.close();
+            self.status = format!("Disconnected from {name}");
         }
-        self.rx = None;
-        self.port = None;
     }
 
     /// Pull this frame's device input into the recorder.
     pub fn drain(&mut self) {
-        let Some(rx) = &mut self.rx else { return };
-        while let Ok((at, m)) = rx.pop() {
+        while let Ok((at, m)) = self.rx.pop() {
             self.rec.midi(self.rec.at(at), m);
         }
     }
@@ -317,6 +489,47 @@ impl Recorder {
         })
     }
 
+    /// The picture offset in words: "In sync", "20 ms earlier".
+    pub fn offset_text(offset: f32) -> String {
+        let ms = (offset * 1000.0).round() as i32;
+        match ms {
+            0 => "In sync".into(),
+            m if m > 0 => format!("{m} ms earlier"),
+            m => format!("{} ms later", -m),
+        }
+    }
+
+    /// Play-along: the loaded piece around `song_t`, falling as usual, with
+    /// what the player is doing at `live_t` laid over it on a track of its
+    /// own. Only a window of the piece is copied, so this stays small.
+    pub fn along(&mut self, piece: &Score, song_t: f64, live_t: f32, ahead: f32) -> Arc<Score> {
+        let t = song_t as f32;
+        let window = piece.notes.overlapping(t - 2.0, t + ahead);
+        let mut notes: Vec<Note> = piece.notes.as_slice()[window].to_vec();
+        let you = piece.tracks.len().min(255) as u8;
+        let shift = t - live_t;
+        let mine = self.frame(live_t);
+        notes.extend(mine.notes.as_slice().iter().map(|n| Note {
+            start: n.start + shift,
+            track: you,
+            ..*n
+        }));
+        let mut tracks = piece.tracks.clone();
+        tracks.push(TrackInfo {
+            name: "You".into(),
+            channel: Some(0),
+            note_count: mine.notes.len() as u32,
+            ..Default::default()
+        });
+        Arc::new(Score {
+            notes: NoteTable::new(notes),
+            tracks,
+            tempo: piece.tempo.clone(),
+            duration: piece.duration,
+            ..Default::default()
+        })
+    }
+
     pub fn start_recording(&mut self) {
         let t = self.now();
         self.done.clear();
@@ -431,6 +644,33 @@ mod tests {
         let back = pv_midi::parse(&pv_midi::write::score_to_smf(&s)).unwrap();
         assert_eq!(back.notes.len(), 2);
         assert_eq!(back.notes.as_slice()[1].pitch, 67);
+    }
+
+    #[test]
+    fn velocity_curves_keep_order_and_range() {
+        for (c, _) in VelocityCurve::ALL {
+            let out: Vec<u8> = (1..=127u8).map(|v| c.apply(v)).collect();
+            assert!(out.iter().all(|&v| (1..=127).contains(&v)), "{c:?}");
+            assert!(out.windows(2).all(|w| w[0] <= w[1]), "{c:?} not monotonic");
+            assert_eq!(c.apply(0), 0, "{c:?}: zero stays a release");
+        }
+        assert!(VelocityCurve::Soft.apply(40) > 40 && VelocityCurve::Hard.apply(40) < 40);
+        assert_eq!(VelocityCurve::Linear.apply(73), 73);
+    }
+
+    #[test]
+    fn play_along_lays_your_notes_over_the_piece_in_song_time() {
+        let piece = pv_midi::parse(&pv_midi::demo::prelude()).unwrap();
+        let mut r = Recorder::new();
+        r.note_on(100.0, 72, 90);
+        let s = r.along(&piece, 10.0, 100.5, 4.0);
+        let you = piece.tracks.len() as u8;
+        let mine: Vec<_> = s.notes.as_slice().iter().filter(|n| n.track == you).collect();
+        assert_eq!(mine.len(), 1);
+        assert!((mine[0].start - 9.5).abs() < 1e-4, "shifted into song time: {}", mine[0].start);
+        assert!(s.notes.as_slice().iter().any(|n| n.track != you), "the piece is there too");
+        assert!(s.notes.len() < piece.notes.len(), "only a window of the piece");
+        assert_eq!(s.tracks.last().unwrap().name, "You");
     }
 
     #[test]

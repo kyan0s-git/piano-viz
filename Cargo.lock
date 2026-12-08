@@ -2221,6 +2221,8 @@ dependencies = [
  "pv-render",
  "rfd",
  "rtrb",
+ "serde",
+ "toml",
  "winit",
 ]
 

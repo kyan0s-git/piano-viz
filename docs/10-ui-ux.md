@@ -155,7 +155,9 @@ apply, since that's the neighboring tool for this audience.
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `F3` | Performance HUD |
 | `F11` | Presentation mode |
-| `Tab` | Toggle side panels |
+| `\\` | Toggle side panels |
+| `Ctrl+Q` | Quit |
+| `Tab` | Move focus between controls; `Space` and `Enter` press the focused one |
 | `1`-`9` | Solo track N |
 
 ## First run
@@ -175,10 +177,14 @@ before it is configured.
 
 ## Accessibility
 
-- Full keyboard navigation; nothing reachable only by mouse
-- Respects the OS reduced-motion setting by damping camera shake and drift,
-  which is the part of this app most likely to cause trouble
-- UI scale follows the system DPI setting, with a manual override
+- Keyboard navigation: `Tab` moves focus through every control, `Space`
+  and `Enter` press it, arrows move sliders. Playback shortcuts step aside
+  while a control has focus
+- View > Reduce motion stops camera shake and drift in the preview, the
+  part of this app most likely to cause trouble, and the interface's own
+  animations. Exports still follow the Design
+- UI scale follows the system DPI setting, with View > Interface size (and
+  `Ctrl +`, `Ctrl −`) on top; both are remembered
 - The **Minimal** and **Print** Designs exist partly for contrast needs
 - Colorblind-safe default palettes; track colors are always also labeled by
   name, never encoded by color alone

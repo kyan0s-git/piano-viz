@@ -26,6 +26,8 @@ pv-midi.workspace = true
 pv-render.workspace = true
 rfd.workspace = true
 rtrb.workspace = true
+serde.workspace = true
+toml.workspace = true
 winit.workspace = true
 
 [lints]

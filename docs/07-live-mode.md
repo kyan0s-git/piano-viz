@@ -67,9 +67,11 @@ So visuals are delayed by the measured output latency, to land together:
 let visual_time = event.timestamp + output_latency;
 ```
 
-Perceived sync also varies with display latency, which we can't measure. A
-calibration screen — a metronome with a flashing marker and a slider until
-they line up — is the planned answer. **Not built yet.**
+Perceived sync also varies with display latency, which we can't measure.
+The calibration window (Live > Picture > Calibrate) plays a click every beat
+at 90 BPM and flashes a key drawn exactly the way live notes are drawn; the
+player slides the picture earlier or later until flash and click land
+together. The offset is saved and applies to playback too.
 
 ## Visual treatment
 
@@ -80,9 +82,12 @@ fall from above:
   detaching on release to drift up and fade
 - Particles fire on press, driven by velocity
 - The keyboard lights as in playback
-- Play-along — a loaded MIDI falling from above while the player plays —
-  is planned but **not built yet**: it needs two note sets drawn in
-  opposite directions in one frame
+- Play-along: the loaded piece keeps falling and playing while the player
+  plays over it. Each frame the renderer gets a window of the piece around
+  the playhead plus the player's notes, shifted into song time, on a track
+  of their own ("You") with its own color. Falling notes reach the keys at
+  the moment they're played, so the player's notes show as lit keys and
+  sparks at the keyboard
 
 Because a live note's length isn't known until release, a held note's
 duration is `now - press_time`, recomputed each frame. The recorder keeps
@@ -111,10 +116,13 @@ Built:
 - Clear status when MIDI input isn't available at all
 - An optional 256-frame low-latency audio buffer
 
-Planned, not built yet:
-
-- Automatic hotplug detection and reconnecting to the last-used device
-- Several devices at once
+- Several devices at once: every device callback feeds one shared queue to
+  the audio thread (the MIDI threads take a short lock; the audio thread
+  never does)
+- Hotplug: every two seconds, while any device is wanted, the port list is
+  checked. A device pulled out is closed and said so; when it reappears it
+  reconnects. The chosen devices are remembered between runs
 - Channel filter, for controllers that split zones across channels
-- Velocity curves (soft / hard / custom), for controllers with poorly
-  calibrated action
+- Touch (velocity curve): as played, soft (light touch plays louder, for
+  stiff actions), hard (the reverse), or fixed. Applied in the device
+  callback, so sound and picture agree

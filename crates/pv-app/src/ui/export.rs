@@ -81,7 +81,45 @@ impl Default for ExportForm {
     }
 }
 
+/// Names for formats in the settings file.
+const FORMAT_KEYS: &[(Format, &str)] = &[
+    (Format::Mp4, "mp4"),
+    (Format::H265, "h265"),
+    (Format::ProRes, "prores"),
+    (Format::WebM, "webm"),
+    (Format::Lossless, "ffv1"),
+    (Format::Png, "png"),
+];
+
 impl ExportForm {
+    pub fn prefs(&self) -> crate::settings::ExportPrefs {
+        crate::settings::ExportPrefs {
+            format: FORMAT_KEYS
+                .iter()
+                .find(|(f, _)| *f == self.format)
+                .map_or("mp4", |(_, k)| k)
+                .into(),
+            width: self.width,
+            height: self.height,
+            fps_num: self.fps.num,
+            fps_den: self.fps.den,
+            crf: self.crf,
+            smoothing: self.ss,
+            audio: self.audio,
+        }
+    }
+
+    pub fn apply_prefs(&mut self, p: &crate::settings::ExportPrefs) {
+        if let Some((f, _)) = FORMAT_KEYS.iter().find(|(_, k)| *k == p.format) {
+            self.format = *f;
+        }
+        (self.width, self.height) = (p.width, p.height);
+        self.fps = Rational::new(p.fps_num, p.fps_den.max(1));
+        self.crf = p.crf.clamp(12, 30);
+        self.ss = p.smoothing.clamp(1, 4);
+        self.audio = p.audio;
+    }
+
     /// The preview frames to the export's shape.
     pub fn frame_sync(&self, s: &mut crate::session::Session) {
         s.frame_size = (self.width.max(16), self.height.max(16));

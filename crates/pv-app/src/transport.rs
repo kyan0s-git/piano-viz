@@ -25,6 +25,8 @@ pub struct Transport {
     /// Start playing as soon as audio is ready (first run).
     autoplay: bool,
     low_latency: bool,
+    /// Counts audio engines started, so live input can follow a reopened device.
+    generation: u32,
 }
 
 impl Transport {
@@ -46,6 +48,7 @@ impl Transport {
             audio_status: "preparing piano…".into(),
             autoplay: false,
             low_latency: false,
+            generation: 0,
         }
     }
 
@@ -94,6 +97,7 @@ impl Transport {
                 self.audio_status = e.device_name().to_owned();
                 let clock = e.clock();
                 self.engine = Some((e, clock));
+                self.generation += 1;
                 self.since = None;
             }
             Err(err) => {
@@ -262,6 +266,10 @@ impl Transport {
             self.use_font(font, score);
             self.seek(pos);
         }
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     pub fn low_latency(&self) -> bool {

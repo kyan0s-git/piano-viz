@@ -3,6 +3,7 @@
 mod exporter;
 mod live;
 mod session;
+mod settings;
 mod transport;
 mod ui;
 
@@ -69,6 +70,12 @@ pub struct State {
     presentation: bool,
     quit: bool,
     live: live::Live,
+    /// Which audio engine live input was last attached to.
+    live_audio_generation: u32,
+    /// What was last written to the settings file, and when.
+    saved: settings::Settings,
+    last_saved: Instant,
+    recent: Vec<PathBuf>,
     /// A MIDI file being parsed off the UI thread: big files take seconds.
     loading: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Score, pv_midi::MidiError>>)>,
 }
@@ -115,6 +122,12 @@ impl ApplicationHandler for App {
         s.window.request_redraw();
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(s) = &mut self.state {
+            s.persist(true);
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
         s.finish_loading();
@@ -131,6 +144,10 @@ impl ApplicationHandler for App {
             return;
         }
         let mut due = s.ui.repaint_at;
+        if let Some(at) = s.live.next_poll() {
+            // Look for devices plugged back in, even while idle.
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
         if !s.session.messages.is_empty() {
             // Messages expire on a timer egui knows nothing about.
             let soon = Instant::now() + Duration::from_millis(500);
@@ -222,7 +239,12 @@ impl State {
             quit: false,
             live: live::Live::new(),
             loading: None,
+            live_audio_generation: 0,
+            saved: settings::Settings::default(),
+            last_saved: Instant::now(),
+            recent: Vec::new(),
         };
+        s.restore(settings::Settings::load());
         s.preview.renderer.set_score(&s.gpu, s.session.score.clone());
         if let Some(p) = open {
             s.open_path(&p);
@@ -268,6 +290,106 @@ impl State {
         self.ui.hint_dismissed = true;
     }
 
+    /// Where an edited, unsaved Design is kept between runs.
+    fn unsaved_design_path() -> Option<PathBuf> {
+        settings::Settings::path().and_then(|p| p.parent().map(|d| d.join("design.toml")))
+    }
+
+    /// Put back what the last run left: look, sound, devices, export setup.
+    fn restore(&mut self, st: settings::Settings) {
+        match st.design.as_deref() {
+            Some("@unsaved") => {
+                if let Some(design) = Self::unsaved_design_path()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .and_then(|t| pv_design::from_toml(&t).ok())
+                {
+                    self.session.set_design(design.design, DesignSource::Unsaved, None);
+                }
+            }
+            Some(id) => match pv_design::BUILTIN.iter().find(|(b, _)| *b == id) {
+                Some((b, _)) => {
+                    self.session.set_design(pv_design::builtin(b), DesignSource::Builtin(b), None)
+                }
+                None if Path::new(id).exists() => self.session.load_design_file(Path::new(id)),
+                None => {}
+            },
+            None => {}
+        }
+        // Restoring is not an edit to undo.
+        self.session.commit();
+        self.transport.set_volume(st.volume);
+        if st.low_latency {
+            self.transport.set_low_latency(true, &self.session.score);
+        }
+        let mut opts = self.transport.options();
+        opts.force_piano = st.every_track_on_piano;
+        self.transport.set_options(opts, &self.session.score);
+        self.ui.panels = st.panels;
+        if !st.panels {
+            self.session.info("Panels are hidden. Press \\ to show them".into());
+        }
+        self.ui.reduce_motion = st.reduce_motion;
+        self.egui_ctx.set_zoom_factor(st.ui_scale);
+        self.live.visual_offset = st.picture_offset;
+        self.live.set_curve(
+            live::VelocityCurve::ALL.get(st.touch as usize).map_or(Default::default(), |c| c.0),
+        );
+        self.live.set_channels(st.channels);
+        self.live.remember(&st.devices);
+        self.live.play_along = st.play_along;
+        self.ui.export.apply_prefs(&st.export);
+        self.recent = st.recent.clone();
+        self.saved = st;
+        ui::set_reduce_motion(&self.egui_ctx, self.ui.reduce_motion);
+    }
+
+    fn snapshot(&self) -> settings::Settings {
+        let design = match &self.session.design_source {
+            DesignSource::Builtin(id) => Some((*id).to_owned()),
+            DesignSource::File(p) => Some(p.display().to_string()),
+            DesignSource::Unsaved => Some("@unsaved".to_owned()),
+        };
+        let curve = self.live.curve();
+        settings::Settings {
+            design,
+            volume: self.transport.volume(),
+            low_latency: self.transport.low_latency(),
+            panels: self.ui.panels,
+            reduce_motion: self.ui.reduce_motion,
+            ui_scale: (self.egui_ctx.zoom_factor() * 100.0).round() / 100.0,
+            picture_offset: self.live.visual_offset,
+            touch: live::VelocityCurve::ALL.iter().position(|c| c.0 == curve).unwrap_or(0) as u8,
+            channels: self.live.channels(),
+            devices: self.live.wanted().to_vec(),
+            play_along: self.live.play_along,
+            every_track_on_piano: self.transport.options().force_piano,
+            export: self.ui.export.prefs(),
+            recent: self.recent.clone(),
+        }
+    }
+
+    /// Write settings when they changed: at most every couple of seconds
+    /// while running (a slider drag is one write), always on exit.
+    fn persist(&mut self, now: bool) {
+        let snap = self.snapshot();
+        let unsaved_design = self.session.design_source == DesignSource::Unsaved;
+        if snap == self.saved && !(unsaved_design && now) {
+            return;
+        }
+        if !now && self.last_saved.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_saved = Instant::now();
+        if unsaved_design && let Some(p) = Self::unsaved_design_path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")));
+            let _ = std::fs::write(p, pv_design::to_toml(&self.session.design));
+        }
+        if let Err(e) = snap.save() {
+            eprintln!("could not save settings: {e}");
+        }
+        self.saved = snap;
+    }
+
     /// Take a background parse's result once it is ready.
     fn finish_loading(&mut self) {
         let Some((path, rx)) = &self.loading else { return };
@@ -277,7 +399,15 @@ impl State {
                 self.loading = None;
                 self.session.messages.retain(|m| !m.text.starts_with("Opening "));
                 match result {
-                    Ok(score) => self.load_score(score, &path),
+                    Ok(score) => {
+                        let mut st = settings::Settings {
+                            recent: std::mem::take(&mut self.recent),
+                            ..Default::default()
+                        };
+                        st.opened(&path);
+                        self.recent = st.recent;
+                        self.load_score(score, &path);
+                    }
                     Err(e) => self.session.error(e.to_string()),
                 }
             }
@@ -309,7 +439,9 @@ impl State {
         }
         self.live.active = on;
         if on {
-            self.transport.pause();
+            if !self.live.play_along {
+                self.transport.pause();
+            }
         } else {
             let t = self.live.rec.now();
             self.live.rec.release_all(t);
@@ -344,19 +476,40 @@ impl State {
         }
         self.apply_changes();
 
-        // Live: the picture follows the player, drawn late by the output
-        // latency so light and sound land together.
-        let mut t = self.transport.now();
+        // Live input reaches the audio engine directly; follow it when the
+        // device is reopened. Devices that come and go are picked up here.
+        if self.transport.generation() != self.live_audio_generation {
+            self.live_audio_generation = self.transport.generation();
+            let sender = self.transport.engine().map(|e| e.live_sender());
+            self.live.set_audio(sender);
+        }
+        self.live.poll_hotplug();
+
+        // The picture can be shifted against the sound, from the calibration
+        // screen, to make up for display latency.
+        let lead = self.live.visual_offset as f64;
+        let mut t = self.transport.now() + lead;
+        let mut song_running = !self.live.active || self.live.play_along;
         if self.live.active {
             self.live.drain();
+            // Live input is drawn late by the output latency so light and
+            // sound land together; never ahead of the moment itself.
             let lat = self.transport.latency().unwrap_or(0.0) as f32;
-            let tl = self.live.rec.now() - lat;
-            let score = self.live.rec.frame(tl);
+            let now = self.live.rec.now();
+            let tl = (now - lat + lead as f32).min(now);
+            let score = if self.live.play_along {
+                let d = &self.session.design;
+                let ahead = d.layout.lookahead * 1.2 / d.camera.zoom.min(1.0) + 1.0;
+                self.live.rec.along(&self.session.score, t, tl, ahead)
+            } else {
+                t = tl as f64;
+                self.live.rec.frame(tl)
+            };
             self.preview.renderer.update_score(&self.gpu, score);
-            t = tl as f64;
         }
+        song_running &= self.transport.is_playing();
         // Looping, and stopping after the end.
-        if !self.live.active && self.transport.is_playing() {
+        if song_running {
             if let (true, Some((a, b))) = (self.session.looping, self.session.loop_range)
                 && t >= b
             {
@@ -411,6 +564,7 @@ impl State {
                 actions: &mut actions,
                 time: t,
                 live: &mut self.live,
+                recent: &self.recent,
             };
             ui::draw(root, &mut self.ui, &mut cx);
         });
@@ -495,12 +649,26 @@ impl State {
         for a in actions {
             self.handle(a);
         }
+        self.persist(false);
         Ok(())
     }
 
     /// Actions from the UI, handled after the frame is drawn.
     fn handle(&mut self, action: Action) {
         match action {
+            Action::OpenPath(p) => {
+                if p.exists() {
+                    self.open_path(&p);
+                } else {
+                    self.recent.retain(|r| *r != p);
+                    self.session.error(format!("{} is no longer there", p.display()));
+                }
+            }
+            Action::ReduceMotion(on) => {
+                self.ui.reduce_motion = on;
+                ui::set_reduce_motion(&self.egui_ctx, on);
+                self.session.design_dirty = true;
+            }
             Action::OpenMidi => {
                 if let Some(p) =
                     rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi", "kar"]).pick_file()
@@ -554,20 +722,31 @@ impl State {
             }
             Action::Quit => self.quit = true,
             Action::Live(on) => self.set_live(on),
-            Action::LiveConnect(port) => {
-                let sender = self.transport.engine().map(|e| e.live_sender());
-                if sender.is_none() {
-                    self.session.error(
-                        "No sound device: the MIDI keyboard will light the keys but won't play"
-                            .into(),
-                    );
-                }
-                self.live.connect(&port, sender);
-                if self.live.active {
-                    self.set_live(true);
+            Action::LiveDevice(port) => {
+                if self.live.is_connected(&port) {
+                    self.live.disconnect(&port);
+                } else {
+                    if self.transport.engine().is_none() {
+                        self.session.error(
+                            "No sound device: the MIDI keyboard will light the keys but won't play"
+                                .into(),
+                        );
+                    }
+                    self.live.connect(&port);
+                    if self.live.active {
+                        self.set_live(true);
+                    }
                 }
             }
-            Action::LiveDisconnect => self.live.disconnect(),
+            Action::PlayAlong(on) => {
+                self.live.play_along = on;
+                if on && self.live.active {
+                    self.transport.play();
+                } else if self.live.active {
+                    self.transport.pause();
+                }
+                self.session.design_dirty = true;
+            }
             Action::NoteOn(key) => {
                 let t = self.live.rec.now();
                 self.live.rec.note_on(t, key, self.live.velocity);
@@ -624,9 +803,16 @@ impl State {
         if s.design_dirty {
             s.design_dirty = false;
             // Live notes have no future to fall from: they rise from the keys.
+            // Playing along, the piece falls as usual.
             let mut d = s.design.clone();
-            if self.live.active {
+            if self.live.active && !self.live.play_along {
                 d.layout.direction = pv_design::Direction::Up;
+            }
+            // Reduced motion: the picture holds still. Exports still follow
+            // the Design, since they're made for someone else to watch.
+            if self.ui.reduce_motion {
+                d.camera.shake.enabled = false;
+                d.camera.drift.enabled = false;
             }
             let warnings = self.preview.renderer.set_design(&self.gpu, &d, s.bundle_dir.as_deref());
             for w in warnings {
@@ -636,7 +822,11 @@ impl State {
         }
         if s.tracks_dirty {
             s.tracks_dirty = false;
-            if self.live.active {
+            if self.live.active && self.live.play_along {
+                let mut shown = s.shown();
+                shown.push(true);
+                self.preview.renderer.set_track_visibility(&self.gpu, &shown);
+            } else if self.live.active {
                 self.preview.renderer.set_track_visibility(&self.gpu, &[true]);
             } else {
                 self.preview.renderer.set_track_visibility(&self.gpu, &s.shown());
