@@ -51,7 +51,7 @@ source = "track"           # track | channel | hand | pitch_class | fixed | velo
 palette = ["#ff7a2e", "#ffc86b", "#4fc3c0", "#e84a6f", "#8e7cff"]
 velocity_brightness = 0.4
 black_key_shade = 0.75     # darken notes on black keys
-# split = 60               # hand split pitch; omit to detect from the music
+# split = 60               # one pitch between the hands; omit to follow each hand
 
 [notes.sustain_tail]
 enabled = false            # draw pedal ring time as a faint tail
