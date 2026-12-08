@@ -1,4 +1,4 @@
-use crate::frame::{active_notes, camera_offset, key_states};
+use crate::frame::{RELEASE_FADE, active_notes, camera_offset, key_states};
 use crate::layout::KeyLayout;
 use crate::uniforms::{self, BloomPass, Frame, Globals, KeyGpu, MAX_TRACKS, PostGpu};
 use crate::{Gpu, image};
@@ -92,6 +92,16 @@ pub struct Renderer {
     stride: u32,
     /// (left, right) track indices when hand coloring can use the tracks.
     hands: Option<(usize, usize)>,
+    /// Indices of the score's notes now in `notes_buf`: all of them, unless
+    /// the score is larger than the GPU can bind at once.
+    window: std::ops::Range<usize>,
+    /// Upper bound on the window, below what the GPU allows; for tests.
+    window_limit: usize,
+    /// Most notes starting within any one second of the score.
+    peak_rate: u32,
+    /// Particles are drawn for notes whose hash falls below this, out of
+    /// 65536: fewer than all only when the score would blow the budget.
+    particle_keep: u32,
     image_aspect: Option<f32>,
     track_visible: Vec<bool>,
     track_colors: Vec<Option<Color>>,
@@ -222,6 +232,10 @@ impl Renderer {
             max_life: [0.0; 3],
             stride: 0,
             hands: None,
+            window: 0..0,
+            window_limit: usize::MAX,
+            peak_rate: 0,
+            particle_keep: KEEP_ALL,
             image_aspect: None,
             track_visible: Vec::new(),
             track_colors: Vec::new(),
@@ -279,15 +293,31 @@ impl Renderer {
         );
     }
 
-    /// Load a score: uploads every note once. Nothing is re-uploaded per frame.
+    /// Load a score: uploads every note once, so nothing is re-uploaded per
+    /// frame. A score bigger than the GPU can bind (tens of millions of
+    /// notes) is instead streamed through a window as playback moves.
     pub fn set_score(&mut self, gpu: &Gpu, score: Arc<Score>) {
         let notes = score.notes.as_slice();
-        let bytes: &[u8] = if notes.is_empty() { &[0; 16] } else { bytemuck::cast_slice(notes) };
-        self.notes_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("notes"),
-            contents: bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        });
+        let cap = window_capacity(gpu).min(self.window_limit);
+        if notes.len() <= cap {
+            let bytes: &[u8] =
+                if notes.is_empty() { &[0; 16] } else { bytemuck::cast_slice(notes) };
+            self.notes_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("notes"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+            self.window = 0..notes.len();
+        } else {
+            self.notes_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("notes window"),
+                size: cap as u64 * 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.window = 0..0; // filled by the first frame
+        }
+        self.peak_rate = peak_rate(&score.notes);
         self.score = score;
         self.track_visible = vec![true; self.score.tracks.len()];
         self.track_colors = vec![None; self.score.tracks.len()];
@@ -315,6 +345,7 @@ impl Renderer {
         if !notes.is_empty() {
             gpu.queue.write_buffer(&self.notes_buf, 0, bytemuck::cast_slice(notes));
         }
+        self.window = 0..notes.len();
         let auto = self.design.keyboard.range == pv_design::KeyRange::Auto;
         self.score = score;
         if auto {
@@ -396,6 +427,44 @@ impl Renderer {
             .unwrap_or_else(|| pal.get(rank % pal.len().max(1)).copied().unwrap_or(Color::WHITE))
     }
 
+    /// The share of notes that get particles, when less than all of them.
+    pub fn particle_share(&self) -> Option<f32> {
+        (self.particle_keep < KEEP_ALL).then(|| self.particle_keep as f32 / KEEP_ALL as f32)
+    }
+
+    /// Hold at most `notes` notes on the GPU at once, as if it could bind no
+    /// more. Takes effect at the next [`set_score`](Self::set_score).
+    #[doc(hidden)]
+    pub fn limit_note_window(&mut self, notes: usize) {
+        self.window_limit = notes.max(1);
+    }
+
+    /// True when the score is too dense for note borders and full glow:
+    /// with hundreds of notes stacked on every key, borders are all that
+    /// shows and bloom turns the frame white.
+    pub fn is_dense(&self) -> bool {
+        self.peak_rate > DENSE_RATE
+    }
+
+    /// What was simplified for a very dense score, for the user to see.
+    pub fn density_note(&self) -> Option<String> {
+        let mut changes = Vec::new();
+        if self.is_dense() {
+            changes.push("note borders are off and glow is softened".to_owned());
+        }
+        if let Some(share) = self.particle_share() {
+            changes
+                .push(format!("particles are drawn for {:.0}% of notes", (share * 100.0).max(1.0)));
+        }
+        (!changes.is_empty()).then(|| {
+            format!(
+                "This piece starts up to {} notes a second, so {} to keep it fast and readable.",
+                self.peak_rate,
+                changes.join(", and ")
+            )
+        })
+    }
+
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32, supersample: u32) {
         let supersample = clamp_supersample(gpu, width, height, supersample);
         if (width, height, supersample) == (self.width, self.height, self.supersample) {
@@ -441,6 +510,10 @@ impl Renderer {
         self.globals =
             uniforms::globals(&self.design, &self.frame, &self.layout, self.image_aspect);
         self.globals.view[3] = ss as f32;
+        if self.is_dense() {
+            self.globals.note_a[1] = 0.0; // border width
+            self.globals.kb_b[0] *= DENSE_GLOW; // key glow
+        }
         // With one track per hand, the track list shows each hand's color.
         self.hands = None;
         if self.design.notes.color.source == pv_design::ColorSource::Hand
@@ -459,6 +532,19 @@ impl Renderer {
         gpu.queue.write_buffer(&self.particles_buf, 0, bytemuck::bytes_of(&p));
 
         self.stride = p.info[1];
+        // Black MIDI can start tens of thousands of notes a second; drawing
+        // every one's particles would take seconds per frame. Thin them by a
+        // fixed hash of each note, so the same notes sparkle every frame and
+        // preview matches export.
+        let longest = life.iter().fold(0.0f32, |a, &b| a.max(b));
+        let expected = self.peak_rate as f32 * (longest + 0.5) * self.stride as f32;
+        // Dense scores pile additive sparks into a white band: fewer still.
+        let budget = if self.is_dense() { PARTICLE_BUDGET / 4 } else { PARTICLE_BUDGET } as f32;
+        self.particle_keep = if expected > budget {
+            ((budget / expected) * KEEP_ALL as f32) as u32
+        } else {
+            KEEP_ALL
+        };
         let t = &self.targets;
         let b = &self.design.post.bloom;
         let src_sizes: Vec<[u32; 2]> = std::iter::once([self.width * ss, self.height * ss])
@@ -519,12 +605,46 @@ impl Renderer {
             &self.layout,
             &mut self.active_cpu,
         );
+        if self.particle_keep < KEEP_ALL {
+            let keep = self.particle_keep;
+            self.active_cpu.retain(|&i| (i.wrapping_mul(0x9E37_79B1) >> 16) < keep);
+        }
         let cam = camera_offset(&self.design, notes, t, self.frame.px);
         let look = self.design.layout.lookahead * 1.1 / self.design.camera.zoom.min(1.0);
         let range = match self.design.layout.direction {
             Direction::Down => notes.overlapping(t - 0.05, t + look),
             Direction::Up => notes.overlapping(t - look, t + 0.05),
         };
+        // Everything this frame reads: drawn notes, pressed keys, particles.
+        let back = self.max_life.iter().fold(RELEASE_FADE, |a, &b| a.max(b));
+        let needed = notes.overlapping(t - back, t).start.min(range.start)..range.end;
+        if needed.start < self.window.start || needed.end > self.window.end {
+            let cap = (self.notes_buf.size() / 16) as usize;
+            let start = needed.start;
+            let end = (start + cap).min(notes.len());
+            let all = notes.as_slice();
+            gpu.queue.write_buffer(&self.notes_buf, 0, bytemuck::cast_slice(&all[start..end]));
+            self.window = start..end;
+        }
+        // Indices into the window. Past its end (more notes on screen than the
+        // GPU holds) the newest are left out.
+        let win = self.window.clone();
+        let base = win.start;
+        let in_window = |i: usize| win.contains(&i);
+        let range = range.start.clamp(base, win.end) - base..range.end.clamp(base, win.end) - base;
+        for k in &mut self.keys_cpu {
+            if k.note >= 0 {
+                let i = k.note as usize;
+                k.note = if in_window(i) { (i - base) as i32 } else { -1 };
+            }
+        }
+        if base > 0 || self.active_cpu.last().is_some_and(|&i| i as usize >= win.end) {
+            self.active_cpu.retain(|&i| in_window(i as usize));
+            for i in &mut self.active_cpu {
+                *i -= base as u32;
+            }
+        }
+        self.globals.notes[0] = base as u32;
 
         // ── Upload: a few hundred bytes plus the active list ──
         self.globals.view[0] = t;
@@ -556,6 +676,9 @@ impl Renderer {
             encode_srgb,
         );
         self.post.vignette[3] = t;
+        if self.is_dense() {
+            self.post.bloom[0] *= DENSE_GLOW;
+        }
         gpu.queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&self.post));
 
         let particle_instances = self.active_cpu.len() as u32 * self.stride;
@@ -923,4 +1046,33 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     }
+}
+
+/// Most notes one storage binding can hold on this GPU.
+fn window_capacity(gpu: &Gpu) -> usize {
+    let l = gpu.device.limits();
+    (l.max_storage_buffer_binding_size.min(l.max_buffer_size) / 16) as usize
+}
+
+/// Particle instances a frame may draw before particles are thinned.
+const PARTICLE_BUDGET: u32 = 400_000;
+const KEEP_ALL: u32 = 1 << 16;
+/// Notes starting per second above which a score counts as dense. The
+/// fastest human playing (MAESTRO's virtuoso pieces) peaks near 60.
+const DENSE_RATE: u32 = 1500;
+/// Bloom and key glow scale for dense scores.
+const DENSE_GLOW: f32 = 0.3;
+
+/// Most notes starting within any one second.
+fn peak_rate(notes: &pv_core::NoteTable) -> u32 {
+    let all = notes.as_slice();
+    let mut lo = 0;
+    let mut peak = 0;
+    for (hi, n) in all.iter().enumerate() {
+        while all[lo].start <= n.start - 1.0 {
+            lo += 1;
+        }
+        peak = peak.max(hi + 1 - lo);
+    }
+    peak as u32
 }

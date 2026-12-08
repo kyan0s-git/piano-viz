@@ -21,6 +21,8 @@ pub enum AudioError {
     Device(String),
     #[error("SoundFont: {0}")]
     SoundFont(String),
+    #[error("writing audio: {0}")]
+    Io(String),
 }
 
 /// rustysynth defaults to 0.5, which leaves typical piano music peaking

@@ -49,12 +49,14 @@ struct State {
 
 /// Chords between commits: bounds the trail's memory on huge files.
 const COMMIT_EVERY: usize = 4096;
+/// Keys one hand's state remembers holding.
+const MAX_HELD: usize = 16;
 
 /// Sets [`flags::LEFT_HAND`] on notes the left hand plays. `notes` must be
 /// sorted by start; percussion is skipped.
 pub fn separate(notes: &mut [Note]) {
     // Chords as runs of indices into `notes`, each sorted by pitch.
-    let mut order: Vec<usize> = Vec::with_capacity(notes.len());
+    let mut order: Vec<u32> = Vec::with_capacity(notes.len());
     let mut bounds: Vec<usize> = vec![0];
     let mut i = 0;
     while i < notes.len() {
@@ -62,12 +64,12 @@ pub fn separate(notes: &mut [Note]) {
         let from = order.len();
         while i < notes.len() && notes[i].start - t < CHORD_WINDOW {
             if !notes[i].has(flags::PERCUSSION) {
-                order.push(i);
+                order.push(i as u32);
             }
             i += 1;
         }
         if order.len() > from {
-            order[from..].sort_unstable_by_key(|&j| notes[j].pitch);
+            order[from..].sort_unstable_by_key(|&j| notes[j as usize].pitch);
             bounds.push(order.len());
         }
     }
@@ -85,15 +87,16 @@ pub fn separate(notes: &mut [Note]) {
     };
     let mut beam_states = vec![root];
     // (parent trail index, split) per surviving choice, since the last commit.
-    let mut trail: Vec<(u32, u8)> = Vec::new();
+    let mut trail: Vec<(u32, u32)> = Vec::new();
     let mut committed = 0;
     let mut cands: Vec<(f32, usize, usize)> = Vec::new();
     let mut pitches: Vec<u8> = Vec::new();
+    let mut split_costs: Vec<f32> = Vec::new();
     for c in 0..chords {
         let idx = &order[bounds[c]..bounds[c + 1]];
-        let t = notes[idx[0]].start;
+        let t = notes[idx[0] as usize].start;
         pitches.clear();
-        pitches.extend(idx.iter().map(|&j| notes[j].pitch));
+        pitches.extend(idx.iter().map(|&j| notes[j as usize].pitch));
         cands.clear();
         for (b, st) in beam_states.iter_mut().enumerate() {
             for (h, home) in st.hands.iter_mut().zip(HOME) {
@@ -102,9 +105,8 @@ pub fn separate(notes: &mut [Note]) {
                     h.center = 0.5 * (h.center + home);
                 }
             }
-            for k in 0..=pitches.len() {
-                cands.push((st.cost + cost(&st.hands, &pitches, k), b, k));
-            }
+            costs(&st.hands, &pitches, &mut split_costs);
+            cands.extend(split_costs.iter().enumerate().map(|(k, c)| (st.cost + c, b, k)));
         }
         let keep = BEAM.min(cands.len());
         if cands.len() > keep {
@@ -115,8 +117,14 @@ pub fn separate(notes: &mut [Note]) {
         for &(cost, b, k) in &cands {
             let mut st = beam_states[b].clone();
             st.cost = cost;
-            for (n, &j) in idx.iter().enumerate() {
+            for (n, j) in idx.iter().map(|&j| j as usize).enumerate() {
                 st.hands[usize::from(n >= k)].held.push((notes[j].pitch, notes[j].end()));
+            }
+            for h in &mut st.hands {
+                // Ten fingers; more than this is not one person playing.
+                if h.held.len() > MAX_HELD {
+                    h.held.drain(..h.held.len() - MAX_HELD);
+                }
             }
             for (side, part) in [(0, &pitches[..k]), (1, &pitches[k..])] {
                 if !part.is_empty() {
@@ -134,7 +142,7 @@ pub fn separate(notes: &mut [Note]) {
                 st.hands[0].center -= push;
                 st.hands[1].center += push;
             }
-            trail.push((st.trail, k.min(255) as u8));
+            trail.push((st.trail, k as u32));
             st.trail = (trail.len() - 1) as u32;
             next.push(st);
         }
@@ -146,7 +154,9 @@ pub fn separate(notes: &mut [Note]) {
             let mut at = best.trail;
             for cc in (committed..=c).rev() {
                 let (parent, k) = trail[at as usize];
-                for (n, &j) in order[bounds[cc]..bounds[cc + 1]].iter().enumerate() {
+                for (n, j) in
+                    order[bounds[cc]..bounds[cc + 1]].iter().map(|&j| j as usize).enumerate()
+                {
                     if n < k as usize {
                         notes[j].flags |= flags::LEFT_HAND;
                     } else {
@@ -162,36 +172,59 @@ pub fn separate(notes: &mut [Note]) {
     }
 }
 
-/// Cost of giving `pitches[..k]` to the left hand and the rest to the right.
-fn cost(hands: &[Hand; 2], pitches: &[u8], k: usize) -> f32 {
-    let mut total = 0.0;
-    let mut extent = [(i32::MAX, i32::MIN); 2];
-    for (side, part) in [(0, &pitches[..k]), (1, &pitches[k..])] {
-        let h = &hands[side];
-        let keys = h.held.iter().map(|&(p, _)| p).chain(part.iter().copied());
-        let (mut lo, mut hi, mut count) = (i32::MAX, i32::MIN, 0);
-        for p in keys {
-            lo = lo.min(p as i32);
-            hi = hi.max(p as i32);
-            count += 1;
+/// Cost of giving `pitches[..k]` to the left hand and the rest to the
+/// right, for every `k` in `0..=pitches.len()` (sorted ascending), into `out`.
+///
+/// Prefix and suffix sums make this linear in the chord: black MIDI has
+/// chords of thousands of notes.
+fn costs(hands: &[Hand; 2], pitches: &[u8], out: &mut Vec<f32>) {
+    let n = pitches.len();
+    let held = |h: &Hand| {
+        h.held.iter().fold((i32::MAX, i32::MIN, 0i32), |(lo, hi, c), &(p, _)| {
+            (lo.min(p as i32), hi.max(p as i32), c + 1)
+        })
+    };
+    let [(hl_lo, hl_hi, hl_n), (hr_lo, hr_hi, hr_n)] = [held(&hands[0]), held(&hands[1])];
+    let d = |h: &Hand, p: u8| {
+        let r = |x: f32| (x.abs() - REACH).max(0.0);
+        (1.0 - RECENT) * r(p as f32 - h.center) + RECENT * r(p as f32 - h.recent)
+    };
+    let shape = |lo: i32, hi: i32, count: i32| {
+        if count == 0 {
+            0.0
+        } else {
+            6.0 * (hi - lo - STRETCH).max(0) as f32 + 8.0 * (count - 5).max(0) as f32
         }
-        extent[side] = (lo, hi);
-        if count > 0 {
-            total += 6.0 * (hi - lo - STRETCH).max(0) as f32;
-            total += 8.0 * (count - 5).max(0) as f32;
+    };
+    // Right hand's cost for pitches[k..], built from the top down.
+    let mut right = vec![0.0f32; n + 1];
+    let mut dist = 0.0;
+    right[n] = shape(hr_lo, hr_hi, hr_n);
+    for k in (0..n).rev() {
+        dist += d(&hands[1], pitches[k]);
+        let lo = hr_lo.min(pitches[k] as i32);
+        let hi = hr_hi.max(pitches[n - 1] as i32);
+        right[k] = dist + shape(lo, hi, hr_n + (n - k) as i32);
+    }
+    out.clear();
+    let mut dist = 0.0;
+    for k in 0..=n {
+        if k > 0 {
+            dist += d(&hands[0], pitches[k - 1]);
         }
-        let d = |x: f32| (x.abs() - REACH).max(0.0);
-        total += part
-            .iter()
-            .map(|&p| (1.0 - RECENT) * d(p as f32 - h.center) + RECENT * d(p as f32 - h.recent))
-            .sum::<f32>();
+        let (lo, hi) = if k > 0 {
+            (hl_lo.min(pitches[0] as i32), hl_hi.max(pitches[k - 1] as i32))
+        } else {
+            (hl_lo, hl_hi)
+        };
+        let mut total = dist + shape(lo, hi, hl_n + k as i32) + right[k];
+        // The left hand reaching above the right one is a crossing: possible, rare.
+        let r_lo = if k < n { hr_lo.min(pitches[k] as i32) } else { hr_lo };
+        if hi != i32::MIN && r_lo != i32::MAX && hi > r_lo {
+            total += 4.0 * (hi - r_lo) as f32 + 6.0;
+        }
+        out.push(total);
     }
-    // The left hand reaching above the right one is a crossing: possible, rare.
-    let (l, r) = (extent[0], extent[1]);
-    if l.1 != i32::MIN && r.0 != i32::MAX && l.1 > r.0 {
-        total += 4.0 * (l.1 - r.0) as f32 + 6.0;
-    }
-    total
 }
 
 #[cfg(test)]

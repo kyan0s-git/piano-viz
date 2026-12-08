@@ -1,5 +1,5 @@
 use crate::MidiError;
-use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+use midly::{EventIter, Format, MetaMessage, MidiMessage, Timing, TrackEvent, TrackEventKind};
 use pv_core::{
     Control, ControlKind, Note, NoteTable, Score, TempoMap, TimeSignature, TrackInfo, flags, gm,
     is_black_key,
@@ -18,38 +18,46 @@ struct RawNote {
     pitch: u8,
     velocity: u8,
     channel: u8,
-    track: usize,
+    track: u32,
     clamped: bool,
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
-    let smf = Smf::parse(bytes).map_err(|e| MidiError::Invalid(e.to_string()))?;
+    // midly negates the SMPTE frame rate as an i8; -128 overflows inside it.
+    if bytes.len() >= 14 && &bytes[..4] == b"MThd" && bytes[12] == 0x80 {
+        return Err(MidiError::Invalid("invalid SMPTE frame rate".into()));
+    }
+    // Events are decoded as they are read, never stored: a black MIDI file
+    // holds tens of millions of them.
+    let (header, chunks) = midly::parse(bytes).map_err(|e| MidiError::Invalid(e.to_string()))?;
+    let smf_tracks: Vec<EventIter> =
+        chunks.collect::<Result<_, _>>().map_err(|e| MidiError::Invalid(e.to_string()))?;
     let mut warnings = Vec::new();
 
     // Format 2 tracks are independent sequences played one after another.
     // Offsetting each by the length of those before it lets one tempo map and
     // one timeline cover them all.
-    let offsets: Vec<u64> = if smf.header.format == Format::Sequential && smf.tracks.len() > 1 {
+    let offsets: Vec<u64> = if header.format == Format::Sequential && smf_tracks.len() > 1 {
         warnings.push("Format 2 file: independent sequences were played back to back".into());
         let mut acc = 0;
-        smf.tracks
+        smf_tracks
             .iter()
             .map(|t| {
                 let start = acc;
-                acc += t.iter().map(|e| e.delta.as_int() as u64).sum::<u64>();
+                acc += events(t).map(|e| e.delta.as_int() as u64).sum::<u64>();
                 start
             })
             .collect()
     } else {
-        vec![0; smf.tracks.len()]
+        vec![0; smf_tracks.len()]
     };
 
     // Pass 1: timing. Tempo applies globally, wherever it appears.
     let mut tempo_changes = Vec::new();
     let mut sig_ticks = Vec::new();
-    for (track, offset) in smf.tracks.iter().zip(&offsets) {
+    for (track, offset) in smf_tracks.iter().zip(&offsets) {
         let mut tick = *offset;
-        for ev in track {
+        for ev in events(track) {
             tick += ev.delta.as_int() as u64;
             match ev.kind {
                 TrackEventKind::Meta(MetaMessage::Tempo(us)) => {
@@ -62,7 +70,7 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
             }
         }
     }
-    let mut tempo = match smf.header.timing {
+    let mut tempo = match header.timing {
         Timing::Metrical(tpqn) => TempoMap::metrical(tpqn.as_int(), tempo_changes),
         Timing::Timecode(fps, sub) => TempoMap::timecode(fps.as_f32() as f64, sub),
     };
@@ -78,7 +86,7 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
     );
 
     // Pass 2: notes and controls.
-    let single_track = smf.header.format == Format::SingleTrack;
+    let single_track = header.format == Format::SingleTrack;
     let mut raw = Vec::new();
     let mut controls = Vec::new();
     let mut tracks: Vec<TrackInfo> = Vec::new();
@@ -92,7 +100,8 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
     // part gets its own color and mute. Tracks are allocated lazily.
     let mut channel_track = [usize::MAX; 16];
 
-    for (ti, (track, offset)) in smf.tracks.iter().zip(&offsets).enumerate() {
+    let mut corrupt = 0usize;
+    for (ti, (track, offset)) in smf_tracks.iter().zip(&offsets).enumerate() {
         if !single_track {
             tracks.push(TrackInfo::default());
         }
@@ -100,7 +109,12 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
         let mut tick = *offset;
         let mut ended = false;
 
-        for ev in track {
+        let mut it = track.clone();
+        for ev in &mut it {
+            let Ok(ev) = ev else {
+                corrupt += 1;
+                break;
+            };
             tick += ev.delta.as_int() as u64;
             match ev.kind {
                 TrackEventKind::Midi { channel, message } => {
@@ -131,7 +145,7 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
                                     pitch: k as u8,
                                     velocity: v,
                                     channel: ch,
-                                    track: t,
+                                    track: t as u32,
                                     clamped: false,
                                 });
                             }
@@ -147,7 +161,7 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
                                     pitch: k as u8,
                                     velocity: v,
                                     channel: ch,
-                                    track: t,
+                                    track: t as u32,
                                     clamped: false,
                                 }),
                                 None => orphan_offs += 1,
@@ -208,13 +222,13 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
                         pitch: k as u8,
                         velocity: v,
                         channel: ch as u8,
-                        track: t,
+                        track: t as u32,
                         clamped: true,
                     });
                 }
             }
         }
-        if !ended && !track.is_empty() {
+        if !ended && !track.unread().is_empty() {
             unterminated += 1;
         }
         last_tick = last_tick.max(tick);
@@ -228,6 +242,10 @@ pub fn parse(bytes: &[u8]) -> Result<Score, MidiError> {
     }
     if orphan_offs > 0 {
         warnings.push(format!("{orphan_offs} note-off(s) without a matching note-on were ignored"));
+    }
+    if corrupt > 0 {
+        warnings
+            .push(format!("{corrupt} track(s) had unreadable data; the notes before it were kept"));
     }
     if unterminated > 0 {
         warnings.push(format!("{unterminated} track(s) ended without an End of Track marker; the file may be truncated"));
@@ -373,4 +391,9 @@ fn decode_text(b: &[u8]) -> String {
         Ok(s) => s.trim_end_matches('\0').to_owned(),
         Err(_) => b.iter().map(|&c| c as char).collect(),
     }
+}
+
+/// A track's events up to the first unreadable one.
+fn events<'a>(track: &EventIter<'a>) -> impl Iterator<Item = TrackEvent<'a>> {
+    track.clone().map_while(Result::ok)
 }

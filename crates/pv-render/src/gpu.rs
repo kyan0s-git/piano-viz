@@ -45,7 +45,15 @@ impl Gpu {
                 required_features: wgpu::Features::empty(),
                 // Ask for what the hardware has, not the WebGPU minimum: big
                 // exports need textures larger than 8192.
-                required_limits: wgpu::Limits::defaults().using_resolution(adapter.limits()),
+                required_limits: {
+                    let a = adapter.limits();
+                    // Big scores want big note buffers too.
+                    wgpu::Limits {
+                        max_storage_buffer_binding_size: a.max_storage_buffer_binding_size,
+                        max_buffer_size: a.max_buffer_size,
+                        ..wgpu::Limits::defaults().using_resolution(a)
+                    }
+                },
                 ..Default::default()
             })
             .await
@@ -61,5 +69,20 @@ impl Gpu {
 
     pub fn max_texture_size(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Whether this GPU can render a `width` x `height` image, and if not
+    /// why, in words for the user.
+    pub fn check_size(&self, width: u32, height: u32) -> Result<(), String> {
+        let max = self.max_texture_size();
+        if width == 0 || height == 0 {
+            Err(format!("{width}x{height} has no pixels"))
+        } else if width > max || height > max {
+            Err(format!(
+                "{width}x{height} is larger than this GPU can render (at most {max} on a side)"
+            ))
+        } else {
+            Ok(())
+        }
     }
 }

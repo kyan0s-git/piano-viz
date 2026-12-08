@@ -52,6 +52,23 @@ impl Rig {
 }
 
 #[test]
+fn streaming_a_window_of_notes_matches_holding_them_all() {
+    // Scores larger than the GPU can bind are streamed through a window;
+    // nothing about the picture, particles included, may change.
+    let Some(mut full) = Rig::new(&Design::default()) else { return };
+    let gpu = full.gpu;
+    let mut r = Renderer::new(gpu, pv_render::CAPTURE_FORMAT, W, H, 2);
+    r.limit_note_window(64);
+    r.set_score(gpu, demo());
+    r.set_design(gpu, &Design::default(), None);
+    let mut win = Rig { gpu, r, target: Offscreen::new(gpu, W, H) };
+    assert!(demo().notes.len() > 4 * 64, "demo too small to need a window");
+    for t in [2.0, 9.5, 21.0, 5.0, 33.0, 60.0] {
+        assert!(full.at(t) == win.at(t), "frame at {t}s differs");
+    }
+}
+
+#[test]
 fn same_frame_twice_is_bit_identical() {
     let Some(mut rig) = Rig::new(&Design::default()) else { return };
     assert!(rig.at(20.0) == rig.at(20.0));
@@ -232,4 +249,38 @@ fn live_updates_draw_rising_notes_above_the_keys() {
         img[a * W as usize * 4..b * W as usize * 4].iter().map(|&v| v as u64).sum()
     };
     assert!(band(&after) > band(&before) + 20_000, "no rising note drawn above the keys");
+}
+
+#[test]
+fn hostile_designs_render_without_panicking() {
+    // Every number in a Design pushed to an extreme, one setting at a time:
+    // whatever survives loading must render.
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(gpu, pv_render::CAPTURE_FORMAT, W, H, 1);
+    r.set_score(gpu, demo());
+    let target = Offscreen::new(gpu, W, H);
+    let mut tried = 0;
+    for (_, src) in pv_design::BUILTIN {
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(eq) = line.find('=') else { continue };
+            for value in ["0", "-1", "1e6", "-1e6", "1e-6", "1000000", "4294967295"] {
+                let mut l = lines.clone();
+                let replaced = format!("{}= {value}", &line[..eq]);
+                l[i] = &replaced;
+                let Ok(loaded) = pv_design::from_toml(&l.join("\n")) else { continue };
+                r.set_design(gpu, &loaded.design, None);
+                for t in [0.5, 12.0] {
+                    render_image(
+                        gpu,
+                        &mut r,
+                        &target,
+                        FrameParams { time: t, frame: 0, alpha: false },
+                    );
+                }
+                tried += 1;
+            }
+        }
+    }
+    assert!(tried > 100, "only {tried} Designs loaded");
 }

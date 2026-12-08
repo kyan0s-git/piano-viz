@@ -88,7 +88,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PartO
         if event == EV_RELEASE { spawn = n.start + n.duration; }
     }
 
-    var seed = pcg(ni * 0x9E3779B1u ^ pcg(idx * 4u + e));
+    // Seeded by the note's place in the score, not in the buffer window.
+    var seed = pcg((ni + g.notes.x) * 0x9E3779B1u ^ pcg(idx * 4u + e));
     let life = life0 * (1.0 - em.b.x * rand(&seed));
     let age = t - spawn;
     if age < 0.0 || age > life { return out; }
