@@ -1,0 +1,39 @@
+# Flatpak manifest. Build offline-capable cargo sources first:
+#   python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json
+# then: flatpak-builder --user --install build io.github.kyan0s_git.PianoViz.yml
+app-id: io.github.kyan0s_git.PianoViz
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: piano-viz
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  # MIDI keyboards (ALSA sequencer).
+  - --device=all
+  # Open MIDI files and Designs anywhere the user points; save videos.
+  - --filesystem=home
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/piano-viz/cargo
+modules:
+  - name: piano-viz
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml
+      - cargo --offline build --release --bins
+      - install -Dm755 target/release/piano-viz /app/bin/piano-viz
+      - install -Dm755 target/release/pv /app/bin/pv
+      - install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.desktop -t /app/share/applications
+      - install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.metainfo.xml -t /app/share/metainfo
+      - for n in 16 24 32 48 64 128 256 512; do install -Dm644 packaging/icons/piano-viz-$n.png /app/share/icons/hicolor/${n}x${n}/apps/io.github.kyan0s_git.PianoViz.png; done
+    sources:
+      - type: dir
+        path: ../..
+      - cargo-sources.json

@@ -51,6 +51,30 @@ jobs:
       - name: Load-time budgets (release)
         run: cargo test --release -p pv-midi -- --ignored
 
+  size:
+    # The budget from docs/01-vision.md: a release binary over 20 MB fails
+    # the build, so growth is caught when it happens, not at release.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bins
+      - name: Binary size budget
+        run: |
+          for b in piano-viz pv; do
+            size=$(stat -c %s target/release/$b)
+            echo "$b: $((size / 1024)) KiB"
+            if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
+              echo "::error::$b is over the 20 MB budget"
+              exit 1
+            fi
+          done
+      - name: Benchmarks still build
+        run: cargo bench --no-run -p pv-midi
+
   deny:
     runs-on: ubuntu-latest
     steps:

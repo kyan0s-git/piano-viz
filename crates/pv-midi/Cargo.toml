@@ -11,5 +11,15 @@ pv-core.workspace = true
 midly.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+
+[lib]
+bench = false
+
+[[bench]]
+name = "core"
+harness = false
+
 [lints]
 workspace = true

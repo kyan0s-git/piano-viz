@@ -1,5 +1,9 @@
 //! piano-viz: the desktop app. See docs/10-ui-ux.md.
 
+// A GUI app: no console window on Windows (release builds; debug keeps it
+// for logs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod exporter;
 mod live;
 mod session;
@@ -170,7 +174,8 @@ impl State {
         let attrs = Window::default_attributes()
             .with_title("piano-viz")
             .with_inner_size(winit::dpi::LogicalSize::new(1440.0, 860.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 480.0));
+            .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 480.0))
+            .with_window_icon(window_icon());
         let window = Arc::new(event_loop.create_window(attrs)?);
 
         let instance =
@@ -878,4 +883,12 @@ impl State {
         self.preview.renderer.resize(&self.gpu, w, h, ss);
         self.preview.texture = Some((texture, view));
     }
+}
+
+/// The app icon, for the title bar and task switcher.
+fn window_icon() -> Option<winit::window::Icon> {
+    let (w, h, rgba) =
+        pv_render::decode_image(include_bytes!("../../../packaging/icons/piano-viz-64.png"))
+            .ok()?;
+    winit::window::Icon::from_rgba(rgba, w, h).ok()
 }
