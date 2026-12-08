@@ -275,6 +275,7 @@ impl State {
             Ok(result) => {
                 let path = path.clone();
                 self.loading = None;
+                self.session.messages.retain(|m| !m.text.starts_with("Opening "));
                 match result {
                     Ok(score) => self.load_score(score, &path),
                     Err(e) => self.session.error(e.to_string()),

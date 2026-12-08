@@ -2,7 +2,9 @@
 //! and the TOML teach each other. Every row resets to its default from a
 //! right-click, and the search box filters across all sections.
 
-use super::{Cx, MUTED_TEXT};
+use super::icons::{self, Icon};
+use super::theme::*;
+use super::{Cx, widgets};
 use egui::{RichText, Ui};
 use pv_design::*;
 use std::ops::RangeInclusive;
@@ -32,7 +34,13 @@ impl Rows<'_> {
             return;
         }
         self.id += 1;
-        let l = ui.add(egui::Label::new(label).sense(egui::Sense::click()).truncate());
+        let l = ui
+            .add(
+                egui::Label::new(RichText::new(label).color(TEXT_2))
+                    .sense(egui::Sense::click())
+                    .truncate(),
+            )
+            .on_hover_text(format!("{label}. Right-click to reset"));
         l.context_menu(|ui| {
             if ui.add_enabled(v != default, egui::Button::new("Reset to default")).clicked() {
                 *v = default.clone();
@@ -61,6 +69,26 @@ impl Rows<'_> {
         });
     }
 
+    /// A value with a unit, shown on the number rather than in the label.
+    fn float_unit(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        v: &mut f32,
+        default: f32,
+        range: RangeInclusive<f32>,
+        unit: &str,
+    ) {
+        self.row(ui, label, v, &default, |ui, v| {
+            ui.add(
+                egui::Slider::new(v, range)
+                    .clamping(egui::SliderClamping::Never)
+                    .max_decimals(1)
+                    .suffix(unit),
+            )
+        });
+    }
+
     fn count(
         &mut self,
         ui: &mut Ui,
@@ -73,11 +101,11 @@ impl Rows<'_> {
     }
 
     fn toggle(&mut self, ui: &mut Ui, label: &str, v: &mut bool, default: bool) {
-        self.row(ui, label, v, &default, |ui, v| ui.checkbox(v, ""));
+        self.row(ui, label, v, &default, widgets::switch);
     }
 
     fn color(&mut self, ui: &mut Ui, label: &str, v: &mut Color, default: Color) {
-        self.row(ui, label, v, &default, |ui, v| ui.color_edit_button_srgba_unmultiplied(&mut v.0));
+        self.row(ui, label, v, &default, |ui, v| widgets::key_swatch_design(ui, v, label));
     }
 
     fn choice<T: PartialEq + Copy>(
@@ -117,15 +145,23 @@ fn section(
     body: impl FnOnce(&mut Ui, &mut Rows),
 ) {
     let section_matches = !filter.is_empty() && title.to_lowercase().contains(filter);
-    let mut header = egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(open);
+    let mut header =
+        egui::CollapsingHeader::new(RichText::new(title).font(medium(13.5)).color(TEXT))
+            .default_open(open);
     if !filter.is_empty() {
         header = header.open(Some(true));
     }
     header.show(ui, |ui| {
+        // Labels in one column, controls in the other. Fixed widths: sizing
+        // from the panel's width would grow the panel it sits in.
+        ui.spacing_mut().slider_width = INSPECTOR_SLIDER;
+        ui.spacing_mut().combo_width = INSPECTOR_SLIDER + 60.0;
         egui::Grid::new(("grid", title))
             .num_columns(2)
-            .spacing([10.0, 6.0])
-            .min_col_width(96.0)
+            .spacing([12.0, 4.0])
+            .min_col_width(INSPECTOR_LABEL)
+            .max_col_width(INSPECTOR_SLIDER + 60.0)
+            .min_row_height(ROW)
             .show(ui, |ui| {
                 let mut rows = Rows { filter, section_matches, changed: false, id: 0 };
                 body(ui, &mut rows);
@@ -135,16 +171,31 @@ fn section(
 }
 
 pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("LOOK").small().strong().color(MUTED_TEXT));
-        ui.add(
-            egui::TextEdit::singleline(search)
-                .hint_text("Search settings")
-                .desired_width(f32::INFINITY),
+    ui.add_space(SECTION_ABOVE - SECTION_BELOW - GAP);
+    ui.label(RichText::new("Look").font(medium(12.0)).color(MUTED));
+    ui.add_space(SECTION_BELOW - GAP);
+    // Search, with its icon inside the field.
+    let r = ui.add(
+        egui::TextEdit::singleline(search)
+            .hint_text(RichText::new("Search").color(MUTED))
+            .margin(egui::Margin { left: 32, right: 8, top: 6, bottom: 6 })
+            .desired_width(f32::INFINITY),
+    );
+    let ir = egui::Rect::from_min_size(
+        egui::pos2(r.rect.left() + 10.0, r.rect.center().y - 8.0),
+        egui::vec2(16.0, 16.0),
+    );
+    icons::paint(ui.painter(), ir, Icon::Search, MUTED);
+    if !search.is_empty() {
+        let cr = egui::Rect::from_min_size(
+            egui::pos2(r.rect.right() - 26.0, r.rect.center().y - 10.0),
+            egui::vec2(20.0, 20.0),
         );
-    });
-    ui.add_space(4.0);
+        if ui.put(cr, |ui: &mut Ui| icons::sized(ui, Icon::Close, false, "Clear", 20.0)).clicked() {
+            search.clear();
+        }
+    }
+    ui.add_space(GAP);
     let filter = search.trim().to_lowercase();
     let f = filter.as_str();
     let def = Design::default();
@@ -169,11 +220,16 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                 ],
             );
             if r.shows("palette") {
-                ui.label("Palette");
+                ui.label(RichText::new("Palette").color(TEXT_2));
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                     let mut remove = None;
                     for (i, c) in n.color.palette.iter_mut().enumerate() {
-                        let resp = ui.color_edit_button_srgba_unmultiplied(&mut c.0);
+                        let resp = widgets::key_swatch_design(
+                            ui,
+                            c,
+                            "Palette color. Right-click to remove",
+                        );
                         r.changed |= resp.changed();
                         resp.context_menu(|ui| {
                             if ui.button("Remove").clicked() {
@@ -187,7 +243,7 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                         r.changed = true;
                     }
                     if n.color.palette.len() < 16
-                        && ui.small_button("+").on_hover_text("Add a color").clicked()
+                        && icons::sized(ui, Icon::Plus, false, "Add a color", 24.0).clicked()
                     {
                         let last = *n.color.palette.last().unwrap_or(&Color::WHITE);
                         n.color.palette.push(last);
@@ -255,15 +311,27 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                     Emitter::default()
                 };
                 let title = match e.event {
-                    EmitEvent::NoteHit => "Burst on strike",
-                    EmitEvent::NoteHold => "Stream while held",
-                    EmitEvent::NoteRelease => "Burst on release",
+                    EmitEvent::NoteHit => "On strike",
+                    EmitEvent::NoteHold => "While held",
+                    EmitEvent::NoteRelease => "On release",
                 };
                 if r.shows(title) || r.shows("particle") || !r.filter.is_empty() {
-                    ui.label(RichText::new(format!("{}. {title}", i + 1)).color(super::ACCENT));
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(i);
-                    }
+                    ui.label(
+                        RichText::new(format!("{}  {title}", i + 1)).font(medium(13.5)).color(TEXT),
+                    );
+                    // Right-aligned within the control column's fixed width.
+                    let size = egui::vec2(INSPECTOR_SLIDER + 60.0, ROW);
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if icons::sized(ui, Icon::Close, false, "Remove this emitter", 24.0)
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                        },
+                    );
                     ui.end_row();
                 }
                 r.toggle(ui, "Enabled", &mut e.enabled, true);
@@ -279,19 +347,27 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                     ],
                 );
                 if e.event == EmitEvent::NoteHold {
-                    r.float(ui, "Rate /s", &mut e.rate, de.rate, 0.0..=80.0);
+                    r.float_unit(ui, "Rate", &mut e.rate, de.rate, 0.0..=80.0, "/s");
                 } else {
                     r.count(ui, "Count", &mut e.count, de.count, 0..=MAX_BURST);
                 }
-                r.float(ui, "Lifetime", &mut e.lifetime, de.lifetime, 0.05..=6.0);
+                r.float_unit(ui, "Lifetime", &mut e.lifetime, de.lifetime, 0.05..=6.0, " s");
                 r.float(ui, "Speed", &mut e.speed, de.speed, 0.0..=800.0);
-                r.float(ui, "Spread °", &mut e.spread_degrees, de.spread_degrees, 0.0..=360.0);
-                r.float(
+                r.float_unit(
                     ui,
-                    "Direction °",
+                    "Spread",
+                    &mut e.spread_degrees,
+                    de.spread_degrees,
+                    0.0..=360.0,
+                    "°",
+                );
+                r.float_unit(
+                    ui,
+                    "Direction",
                     &mut e.direction_degrees,
                     de.direction_degrees,
                     0.0..=360.0,
+                    "°",
                 );
                 r.float(ui, "Gravity", &mut e.gravity[1], de.gravity[1], -600.0..=600.0);
                 r.float(ui, "Drag", &mut e.drag, de.drag, 0.0..=8.0);
@@ -321,7 +397,8 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                     r.color(ui, "Fixed color", &mut e.color, de.color);
                 }
                 if i + 1 < n {
-                    ui.separator();
+                    // A blank row between emitters; a separator would stretch the label column.
+                    ui.label("");
                     ui.end_row();
                 }
             }
@@ -332,11 +409,17 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
             if d.particles.len() < MAX_EMITTERS && r.filter.is_empty() {
                 ui.label("");
                 ui.horizontal(|ui| {
-                    if ui.small_button("+ Burst").clicked() {
+                    if widgets::icon_text(ui, Icon::Plus, "Burst", false)
+                        .on_hover_text("Sparks when a note strikes")
+                        .clicked()
+                    {
                         d.particles.push(Emitter::default());
                         r.changed = true;
                     }
-                    if ui.small_button("+ Stream").clicked() {
+                    if widgets::icon_text(ui, Icon::Plus, "Stream", false)
+                        .on_hover_text("Sparks while a note is held")
+                        .clicked()
+                    {
                         d.particles.push(Emitter::hold_default());
                         r.changed = true;
                     }
@@ -482,17 +565,20 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
                         let dc = db.stops.get(i).map_or(s.color, |x| x.color);
                         r.color(ui, &format!("Stop {}", i + 1), &mut s.color, dc);
                     }
-                    r.float(ui, "Angle °", &mut b.angle, db.angle, 0.0..=360.0);
+                    r.float_unit(ui, "Angle", &mut b.angle, db.angle, 0.0..=360.0, "°");
                     r.toggle(ui, "Radial", &mut b.radial, db.radial);
                 }
                 BackgroundKind::Image => {
                     if r.shows("image") {
-                        ui.label("Image");
+                        ui.label(RichText::new("Image").color(TEXT_2));
                         ui.horizontal(|ui| {
                             r.changed |= ui
-                                .add(egui::TextEdit::singleline(&mut b.image).desired_width(140.0))
+                                .add(
+                                    egui::TextEdit::singleline(&mut b.image)
+                                        .desired_width(INSPECTOR_SLIDER + 20.0),
+                                )
                                 .lost_focus();
-                            if ui.small_button("…").clicked()
+                            if icons::button(ui, Icon::Folder, false, "Choose an image").clicked()
                                 && let Some(p) = rfd::FileDialog::new()
                                     .add_filter("Image", &["png", "jpg", "jpeg"])
                                     .pick_file()
@@ -530,7 +616,14 @@ pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
 
         section(ui, "Motion", f, false, &mut changed, |ui, r| {
             let (c, dc) = (&mut d.camera, &def.camera);
-            r.float(ui, "Lookahead (s)", &mut d.layout.lookahead, def.layout.lookahead, 0.5..=8.0);
+            r.float_unit(
+                ui,
+                "Lookahead",
+                &mut d.layout.lookahead,
+                def.layout.lookahead,
+                0.5..=8.0,
+                " s",
+            );
             r.choice(
                 ui,
                 "Direction",

@@ -121,10 +121,6 @@ impl Live {
         self.port = None;
     }
 
-    pub fn connected(&self) -> bool {
-        self.connection.is_some()
-    }
-
     /// Pull this frame's device input into the recorder.
     pub fn drain(&mut self) {
         let Some(rx) = &mut self.rx else { return };

@@ -1,7 +1,9 @@
 //! The render dialog and the progress window.
 
-use super::{ACCENT, Action, Cx, MUTED_TEXT, UiState};
-use egui::{Color32, RichText};
+use super::icons::{self, Icon};
+use super::theme::*;
+use super::{Action, Cx, UiState};
+use egui::RichText;
 use pv_core::Rational;
 use pv_export::{Job, Preset, Settings};
 use std::path::{Path, PathBuf};
@@ -16,13 +18,14 @@ enum Format {
     Png,
 }
 
-const FORMATS: &[(Format, &str)] = &[
-    (Format::Mp4, "MP4 (H.264) — plays everywhere"),
-    (Format::H265, "MP4 (H.265) — smaller files"),
-    (Format::ProRes, "ProRes 4444 — for editors, with alpha"),
-    (Format::WebM, "WebM (VP9) — with alpha"),
-    (Format::Lossless, "Lossless (FFV1)"),
-    (Format::Png, "PNG sequence — no ffmpeg needed"),
+/// Format, and what it is for.
+const FORMATS: &[(Format, &str, &str)] = &[
+    (Format::Mp4, "MP4, H.264", "Plays everywhere, uploads anywhere"),
+    (Format::H265, "MP4, H.265", "Smaller files, newer players"),
+    (Format::ProRes, "ProRes 4444", "For video editors, keeps transparency"),
+    (Format::WebM, "WebM, VP9", "For the web, keeps transparency"),
+    (Format::Lossless, "FFV1", "Lossless, very large"),
+    (Format::Png, "PNG frames", "One image per frame and a WAV, no ffmpeg needed"),
 ];
 
 const SIZES: &[((u32, u32), &str)] = &[
@@ -30,8 +33,8 @@ const SIZES: &[((u32, u32), &str)] = &[
     ((1920, 1080), "1080p"),
     ((2560, 1440), "1440p"),
     ((3840, 2160), "4K"),
-    ((1080, 1920), "Vertical 1080×1920"),
-    ((1080, 1080), "Square 1080×1080"),
+    ((1080, 1920), "Vertical"),
+    ((1080, 1080), "Square"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +166,7 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
     }
     let mut open = true;
     let mut start = false;
+    let mut st_close = false;
     egui::Window::new("Export video")
         .open(&mut open)
         .collapsible(false)
@@ -170,26 +174,32 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(440.0)
         .show(ctx, |ui| {
-            egui::Grid::new("export").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Format");
+            ui.set_width(440.0);
+            let label = |ui: &mut egui::Ui, t: &str| ui.label(RichText::new(t).color(TEXT_2));
+            egui::Grid::new("export").num_columns(2).spacing([16.0, 8.0]).min_col_width(88.0).min_row_height(ROW).show(ui, |ui| {
+                label(ui, "Format");
                 let before = f.format;
-                egui::ComboBox::from_id_salt("fmt")
-                    .width(280.0)
-                    .selected_text(FORMATS.iter().find(|(x, _)| *x == f.format).map_or("", |(_, n)| n))
-                    .show_ui(ui, |ui| {
-                        for (x, n) in FORMATS {
-                            ui.selectable_value(&mut f.format, *x, *n);
-                        }
-                    });
+                let (_, name, what) = FORMATS.iter().find(|(x, _, _)| *x == f.format).copied().unwrap_or(FORMATS[0]);
+                ui.vertical(|ui| {
+                    egui::ComboBox::from_id_salt("fmt")
+                        .width(200.0)
+                        .selected_text(name)
+                        .show_ui(ui, |ui| {
+                            for (x, n, w) in FORMATS {
+                                ui.selectable_value(&mut f.format, *x, *n).on_hover_text(*w);
+                            }
+                        });
+                    ui.label(RichText::new(what).size(12.0).color(MUTED));
+                });
                 if before != f.format {
                     f.output = with_extension(&f.output, f.preset());
                 }
                 ui.end_row();
 
-                ui.label("Size");
+                label(ui, "Size");
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("size")
-                        .width(150.0)
+                        .width(96.0)
                         .selected_text(SIZES.iter().find(|(s, _)| *s == (f.width, f.height)).map_or("Custom", |(_, n)| n))
                         .show_ui(ui, |ui| {
                             for ((w, h), n) in SIZES {
@@ -198,13 +208,14 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
                                 }
                             }
                         });
-                    ui.add(egui::DragValue::new(&mut f.width).range(16..=8192).suffix(" w"));
-                    ui.add(egui::DragValue::new(&mut f.height).range(16..=8192).suffix(" h"));
+                    ui.add(egui::DragValue::new(&mut f.width).range(16..=16384)).on_hover_text("Width in pixels");
+                    ui.label(RichText::new("×").color(MUTED));
+                    ui.add(egui::DragValue::new(&mut f.height).range(16..=16384)).on_hover_text("Height in pixels");
                 });
                 ui.end_row();
 
-                ui.label("Frame rate");
-                egui::ComboBox::from_id_salt("fps").selected_text(format!("{:.2}", f.fps.as_f64()).replace(".00", "")).show_ui(ui, |ui| {
+                label(ui, "Frame rate");
+                egui::ComboBox::from_id_salt("fps").width(96.0).selected_text(format!("{} fps", format!("{:.2}", f.fps.as_f64()).replace(".00", ""))).show_ui(ui, |ui| {
                     for (r, n) in [
                         (Rational::new(24, 1), "24"),
                         (Rational::new(25, 1), "25"),
@@ -221,12 +232,15 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
                 ui.end_row();
 
                 if matches!(f.format, Format::Mp4 | Format::H265) {
-                    ui.label("Quality").on_hover_text("CRF: lower is better and larger. 18 is visually lossless for most footage.");
-                    ui.add(egui::Slider::new(&mut f.crf, 12..=30).text("CRF (lower = better)"));
+                    label(ui, "Quality").on_hover_text("Constant rate factor: lower is better and larger. 18 looks lossless for most footage");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut f.crf, 12..=30).show_value(false));
+                        ui.label(RichText::new(format!("CRF {}", f.crf)).font(mono(12.5)).color(TEXT_2));
+                    });
                     ui.end_row();
                 }
 
-                ui.label("Smoothing").on_hover_text("Supersampling: renders larger and scales down. Slower, cleaner edges.");
+                label(ui, "Smoothing").on_hover_text("Supersampling: renders larger and scales down. Slower, with cleaner edges");
                 ui.horizontal(|ui| {
                     for s in 1..=4 {
                         ui.selectable_value(&mut f.ss, s, format!("{s}×"));
@@ -234,7 +248,7 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
                 });
                 ui.end_row();
 
-                ui.label("Range");
+                label(ui, "Range");
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut f.range, Range::Whole, "Whole piece");
@@ -252,18 +266,22 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
                 });
                 ui.end_row();
 
-                ui.label("Options");
+                label(ui, "Include");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut f.audio, "Audio");
-                    ui.add_enabled(f.preset().has_alpha(), egui::Checkbox::new(&mut f.alpha, "Transparent background"))
-                        .on_disabled_hover_text("Needs ProRes, WebM, or a PNG sequence");
+                    super::widgets::switch_row(ui, &mut f.audio, "Audio");
+                    ui.add_space(8.0);
+                    ui.add_enabled_ui(f.preset().has_alpha(), |ui| {
+                        super::widgets::switch_row(ui, &mut f.alpha, "Transparency");
+                    })
+                    .response
+                    .on_disabled_hover_text("Needs ProRes, WebM or PNG frames");
                 });
                 ui.end_row();
 
-                ui.label("Save to");
+                label(ui, "Save to");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(250.0));
-                    if ui.button("…").clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(ui.available_width() - 36.0));
+                    if icons::button(ui, Icon::Folder, false, "Choose where to save").clicked() {
                         let picked = if f.format == Format::Png {
                             rfd::FileDialog::new().pick_folder()
                         } else {
@@ -286,30 +304,43 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
             let key = format!("{:?}{}{}{}{}", settings.preset, settings.width, settings.height, settings.alpha, settings.output.display());
             if f.check.as_ref().is_none_or(|(k, _)| *k != key) {
                 let r = pv_export::validate(&settings)
-                    .map(|bin| bin.map_or("Ready — no ffmpeg needed for PNGs".into(), |b| format!("Ready — ffmpeg at {}", b.display())))
+                    .map(|bin| bin.map_or("PNG frames need no ffmpeg".into(), |b| format!("Encoding with {}", b.display())))
                     .map_err(|e| e.to_string());
                 f.check = Some((key, r));
             }
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("{:.1} s · {frames} frames", t1 - t0)).color(MUTED_TEXT));
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(4.0);
+            let secs = t1 - t0;
+            ui.label(
+                RichText::new(format!("{}:{:04.1} of video, {frames} frames", (secs / 60.0) as u32, secs % 60.0))
+                    .font(mono(12.5))
+                    .color(TEXT_2),
+            );
             let ok = match &f.check {
                 Some((_, Ok(msg))) => {
-                    ui.label(RichText::new(msg).small().color(MUTED_TEXT));
+                    ui.label(RichText::new(msg).size(12.0).color(MUTED));
                     true
                 }
                 Some((_, Err(e))) => {
-                    ui.label(RichText::new(e).color(Color32::from_rgb(0xff, 0x9a, 0x8a)));
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.5, NEGATIVE);
+                        ui.label(RichText::new(e).color(TEXT));
+                    });
                     false
                 }
                 None => false,
             };
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let go = ui.add_enabled(ok && !f.output.trim().is_empty(), egui::Button::new(RichText::new("Export").color(Color32::BLACK)).fill(ACCENT));
-                if go.clicked() {
+                if ui.add_enabled(ok && !f.output.trim().is_empty(), primary_button("Export")).clicked() {
                     start = true;
                 }
-                ui.label(RichText::new("Preview pauses while exporting.").small().color(MUTED_TEXT));
+                if ui.button("Cancel").clicked() {
+                    st_close = true;
+                }
+                ui.label(RichText::new("The preview pauses while this renders").size(12.0).color(MUTED));
             });
         });
     if start {
@@ -327,7 +358,7 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
         };
         cx.actions.push(Action::StartExport(Box::new(job)));
         st.export_open = false;
-    } else if !open {
+    } else if !open || st_close {
         st.export_open = false;
     }
 }
@@ -360,7 +391,10 @@ pub fn progress(ctx: &egui::Context, thumb: &mut Option<egui::TextureHandle>, cx
             ui.set_width(480.0);
             if let Some(h) = thumb {
                 let size = h.size_vec2();
-                ui.image((h.id(), size * (480.0 / size.x.max(1.0))));
+                ui.add(
+                    egui::Image::new((h.id(), size * (480.0 / size.x.max(1.0))))
+                        .corner_radius(R_CONTROL),
+                );
             }
             let stage = match run.stage {
                 pv_export::Stage::Audio => "Rendering audio",
@@ -368,20 +402,28 @@ pub fn progress(ctx: &egui::Context, thumb: &mut Option<egui::TextureHandle>, cx
                 pv_export::Stage::Finishing => "Finishing",
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(stage).strong());
+                ui.label(RichText::new(stage).font(medium(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!("{:.0}%", run.fraction() * 100.0));
+                    ui.label(
+                        RichText::new(format!("{:.0}%", run.fraction() * 100.0)).font(mono(13.0)),
+                    );
                 });
             });
-            ui.add(egui::ProgressBar::new(run.fraction()).fill(ACCENT).desired_height(8.0));
+            ui.add(
+                egui::ProgressBar::new(run.fraction())
+                    .fill(ACCENT)
+                    .desired_height(4.0)
+                    .corner_radius(2),
+            );
             let eta = run.eta.map_or(String::new(), |e| {
-                format!(" · about {}:{:02} left", e.as_secs() / 60, e.as_secs() % 60)
+                format!(", about {}:{:02} left", e.as_secs() / 60, e.as_secs() % 60)
             });
             ui.label(
-                RichText::new(format!("frame {} of {}{eta}", run.frame, run.total))
-                    .color(MUTED_TEXT),
+                RichText::new(format!("Frame {} of {}{eta}", run.frame, run.total))
+                    .font(mono(12.5))
+                    .color(TEXT_2),
             );
-            ui.label(RichText::new(run.output.display().to_string()).small().color(MUTED_TEXT));
+            ui.label(RichText::new(run.output.display().to_string()).size(12.0).color(MUTED));
             if ui.button("Cancel").clicked() {
                 run.cancel();
             }
