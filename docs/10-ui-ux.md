@@ -155,7 +155,7 @@ apply, since that's the neighboring tool for this audience.
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `F3` | Performance HUD |
 | `F11` | Presentation mode |
-| `\\` | Toggle side panels |
+| `\` | Toggle side panels |
 | `Ctrl+Q` | Quit |
 | `Tab` | Move focus between controls; `Space` and `Enter` press the focused one |
 | `1`-`9` | Solo track N |

@@ -8,16 +8,21 @@ development. This is an open-source, cross-platform successor.
 
 ![The piano-viz window: track list on the left, the preview in the middle, the Design inspector on the right, and the transport with the piece's note-density timeline below](docs/images/app.jpg)
 
-> **Status: working, pre-release.** Milestones M0–M6 are implemented:
-> playback, the full look, Designs, video export, the CLI, and live mode.
-> Packaging and polish (M7) remain. See [`docs/13-roadmap.md`](docs/13-roadmap.md).
+> **Status: feature-complete, pre-release.** Milestones M0 to M7 are
+> implemented: playback, the full look, Designs and `.pvd` bundles, video
+> export, the CLI, live mode with play-along, and release packaging. What
+> remains is measuring on real GPUs; see [`docs/13-roadmap.md`](docs/13-roadmap.md).
 
 ## What it does
 
 - Load a piano MIDI file, watch it play back with Embers-class visuals
 - Tune every visual parameter live and see the result immediately
 - Export to video at any resolution/framerate, with alpha for compositing
-- Play your own MIDI keyboard and have the visuals react in real time
+- Play your own MIDI keyboard and have the visuals react in real time, or
+  play along with a piece
+- Checked against recordings of real performances: timing drift under
+  1 ms a minute ([`docs/14-accuracy.md`](docs/14-accuracy.md)), and loads of
+  ten million notes in three seconds
 
 ## Why another one
 
@@ -45,11 +50,14 @@ cargo run --release -p pv-cli -- --help
 ```
 
 Video export uses `ffmpeg` if it's installed; PNG-sequence export needs
-nothing extra. Drop a `.mid`, a Design `.toml`, or a SoundFont `.sf2` onto
-the window to open it.
+nothing extra. Drop a `.mid`, a Design (`.pvd` or `.toml`), or a SoundFont
+`.sf2` onto the window to open it.
 
-Sizes today: the app is a 12 MB binary and the CLI 5.3 MB, with the piano
-sound synthesized at startup rather than shipped as samples.
+Installers (AppImage, Flatpak, DMG, Windows setup) are built by the release
+workflow; see [`packaging/`](packaging/README.md).
+
+Sizes today: the app is an 11.6 MB binary and the CLI 5.8 MB, with the
+piano sound synthesized at startup rather than shipped as samples.
 
 ## Design principles
 
@@ -74,7 +82,10 @@ for SoundFont synthesis, [`cpal`](https://docs.rs/cpal) for audio output, and
 
 ## Documentation
 
-Start at [`docs/README.md`](docs/README.md).
+- [Using piano-viz](docs/guide/user-guide.md): the app, live mode, export,
+  the command line
+- [Designing a look](docs/guide/designs.md): writing and sharing Designs
+- [How it's built](docs/README.md): the design documents behind it
 
 ## License
 

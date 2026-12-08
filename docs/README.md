@@ -1,7 +1,9 @@
 # piano-viz design
 
-The complete plan, written before any code. Read in order the first time;
-after that each document stands alone.
+The complete plan, written before any code and kept current as it was
+built. Read in order the first time; after that each document stands
+alone. For using the app rather than building it, see the
+[user guide](guide/user-guide.md) and the [Design guide](guide/designs.md).
 
 | # | Document | What it settles |
 |---|---|---|
