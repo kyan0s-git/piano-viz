@@ -127,13 +127,7 @@ fn lin3(c: pv_design::Color, w: f32) -> [f32; 4] {
 
 /// Everything in [`Globals`] that depends only on the Design and target,
 /// not on the moment being drawn.
-pub fn globals(
-    d: &Design,
-    f: &Frame,
-    keys: &KeyLayout,
-    split: u8,
-    image_aspect: Option<f32>,
-) -> Globals {
+pub fn globals(d: &Design, f: &Frame, keys: &KeyLayout, image_aspect: Option<f32>) -> Globals {
     let n = &d.notes;
     let kb = &d.keyboard;
     let px = f.px;
@@ -155,7 +149,8 @@ pub fn globals(
         size: [f.width, f.height, 1.0 / f.width, 1.0 / f.height],
         view: [0.0, px, 0.0, 1.0],
         layout: [f.kb_y0, f.kb_h, f.pps, dir],
-        camera: [0.0, 0.0, d.camera.zoom, n.color.split.unwrap_or(split) as f32],
+        // A negative split means each note's own hand flag decides.
+        camera: [0.0, 0.0, d.camera.zoom, n.color.split.map_or(-1.0, f32::from)],
         keys: [
             keys.lo as u32,
             keys.hi as u32,

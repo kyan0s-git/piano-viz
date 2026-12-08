@@ -3,7 +3,7 @@
 //! the playhead it publishes. See docs/06-audio.md.
 
 use crate::sequencer::{Chase, Player, Sequence, SequenceOptions, TrackMask};
-use crate::{AudioError, limit, new_synth};
+use crate::{AudioError, Voicing, limit, new_synth};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use pv_core::{Clock, Score};
 use rustysynth::{SoundFont, Synthesizer};
@@ -21,7 +21,7 @@ enum Command {
         chase: Box<Chase>,
     },
     Sequence(Arc<Sequence>),
-    Synth(Box<Synthesizer>),
+    Synth(Box<Synthesizer>, Box<Voicing>),
     Volume(f32),
     Mute(TrackMask),
     Speed(f64),
@@ -62,6 +62,7 @@ impl LiveSender {
 enum Trash {
     Sequence(Arc<Sequence>),
     Synth(Box<Synthesizer>),
+    Voicing(Box<Voicing>),
     Chase(Box<Chase>),
     Live(rtrb::Consumer<[u8; 3]>),
 }
@@ -124,6 +125,7 @@ impl Engine {
         }
         let sample_rate = config.sample_rate;
         let synth = new_synth(&font, sample_rate)?;
+        let voicing = Voicing::for_font(&font, sample_rate);
 
         let shared = Arc::new(Shared {
             position: AtomicU64::new(0),
@@ -142,7 +144,8 @@ impl Engine {
             shared: shared.clone(),
             synth: Box::new(synth),
             sequence: sequence.clone(),
-            player: Player::default(),
+            player: Player::with_velocity(voicing.velocity),
+            voicing: Box::new(voicing),
             playing: false,
             volume: 1.0,
             channels: config.channels.max(1) as usize,
@@ -204,7 +207,8 @@ impl Engine {
     /// Swap the SoundFont. The synth is built here, not on the audio thread.
     pub fn set_font(&mut self, font: &Arc<SoundFont>) -> Result<(), AudioError> {
         let synth = new_synth(font, self.shared.sample_rate)?;
-        self.send(Command::Synth(Box::new(synth)));
+        let voicing = Voicing::for_font(font, self.shared.sample_rate);
+        self.send(Command::Synth(Box::new(synth), Box::new(voicing)));
         let pos = self.position();
         self.seek(pos);
         Ok(())
@@ -319,6 +323,7 @@ struct Callback {
     synth: Box<Synthesizer>,
     sequence: Arc<Sequence>,
     player: Player,
+    voicing: Box<Voicing>,
     playing: bool,
     volume: f32,
     channels: usize,
@@ -361,6 +366,7 @@ impl Callback {
                 // live input still sounds.
                 self.synth.render(l, r);
             }
+            self.voicing.process(l, r);
             for (i, frame) in frame_chunk.chunks_exact_mut(ch).enumerate() {
                 let (a, b) = (limit(l[i] * self.volume), limit(r[i] * self.volume));
                 for (c, s) in frame.iter_mut().enumerate() {
@@ -401,16 +407,21 @@ impl Callback {
                     let old = std::mem::replace(&mut self.sequence, seq);
                     let _ = self.trash.push(Trash::Sequence(old));
                 }
-                Command::Synth(synth) => {
+                Command::Synth(synth, voicing) => {
+                    self.player.velocity = voicing.velocity;
                     let old = std::mem::replace(&mut self.synth, synth);
                     let _ = self.trash.push(Trash::Synth(old));
+                    let old = std::mem::replace(&mut self.voicing, voicing);
+                    let _ = self.trash.push(Trash::Voicing(old));
                 }
                 Command::Volume(v) => self.volume = v,
                 Command::Mute(m) => self.player.muted = m,
                 Command::Speed(s) => self.player.speed = s,
-                Command::NoteOn { channel, key, velocity } => {
-                    self.synth.note_on(channel as i32, key as i32, velocity as i32)
-                }
+                Command::NoteOn { channel, key, velocity } => self.synth.note_on(
+                    channel as i32,
+                    key as i32,
+                    self.voicing.velocity[velocity as usize & 127] as i32,
+                ),
                 Command::NoteOff { channel, key } => {
                     self.synth.note_off(channel as i32, key as i32)
                 }

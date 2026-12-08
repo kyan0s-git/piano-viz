@@ -7,10 +7,11 @@ pub mod offline;
 pub mod piano;
 pub mod sequencer;
 pub mod sf2;
+pub mod tone;
 pub mod wav;
 
 pub use engine::{Engine, EngineClock, LiveSender};
-pub use font::{builtin_font, has_drums, load_font};
+pub use font::{builtin_font, has_drums, is_builtin, load_font};
 pub use rustysynth::SoundFont;
 pub use sequencer::{SequenceOptions, TrackMask};
 
@@ -26,6 +27,33 @@ pub enum AudioError {
 /// around -16 dBFS. This puts the demo near -6 dBFS; the limiter below
 /// catches the rare dense chord that would go over.
 const MASTER_GAIN: f32 = 3.0;
+
+/// Per-font output processing: the built-in piano gets its calibrated
+/// voicing (see [`tone`]); any other SoundFont is left as authored.
+pub(crate) struct Voicing {
+    pub tone: Option<tone::Tone>,
+    pub velocity: [u8; 128],
+}
+
+impl Voicing {
+    pub fn for_font(font: &std::sync::Arc<SoundFont>, sample_rate: u32) -> Self {
+        if font::is_builtin(font) {
+            Self {
+                tone: Some(tone::Tone::new(sample_rate)),
+                velocity: tone::velocity_table(tone::VELOCITY_EXPONENT),
+            }
+        } else {
+            Self { tone: None, velocity: tone::velocity_table(1.0) }
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        if let Some(t) = &mut self.tone {
+            t.process(l, r);
+        }
+    }
+}
 
 pub(crate) fn new_synth(
     font: &std::sync::Arc<SoundFont>,

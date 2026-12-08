@@ -52,8 +52,28 @@ enum Command {
         #[command(flatten)]
         opts: RenderOpts,
     },
+    /// Render just the audio to a WAV file (32-bit float, 48 kHz).
+    Audio {
+        midi: String,
+        #[arg(short, long, default_value = "out.wav")]
+        output: PathBuf,
+        /// Use this SoundFont (.sf2) instead of the built-in piano.
+        #[arg(long)]
+        soundfont: Option<PathBuf>,
+        /// Play program changes as written instead of forcing piano.
+        #[arg(long)]
+        all_instruments: bool,
+        #[arg(long, default_value_t = 48_000)]
+        sample_rate: u32,
+    },
     /// Show what's in a MIDI file.
-    Inspect { midi: String },
+    Inspect {
+        midi: String,
+        /// Print every note as CSV (start, duration, sustain, pitch,
+        /// velocity, track) instead of the summary.
+        #[arg(long)]
+        notes: bool,
+    },
     /// List the built-in Designs.
     Designs,
     /// Write the built-in demo piece as a MIDI file.
@@ -173,7 +193,53 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Still { midi, at, output, look, alpha } => still(&midi, at, &output, &look, alpha),
         Command::Batch { dir, out, opts } => batch(&dir, &out, &opts),
-        Command::Inspect { midi } => inspect(&midi),
+        Command::Inspect { midi, notes: true } => {
+            let s = load_score(&midi)?;
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            // Stop quietly if the reader goes away (`| head`), as CLI tools do.
+            let write = |out: &mut std::io::BufWriter<_>| -> std::io::Result<()> {
+                writeln!(out, "start,duration,sustain,pitch,velocity,track")?;
+                for n in s.notes.as_slice() {
+                    writeln!(
+                        out,
+                        "{:.6},{:.6},{:.6},{},{},{}",
+                        n.start, n.duration, n.sustain, n.pitch, n.velocity, n.track
+                    )?;
+                }
+                out.flush()
+            };
+            match write(&mut out) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                r => Ok(r?),
+            }
+        }
+        Command::Inspect { midi, notes: false } => inspect(&midi),
+        Command::Audio { midi, output, soundfont, all_instruments, sample_rate } => {
+            let score = load_score(&midi)?;
+            let font = match &soundfont {
+                Some(p) => pv_audio::load_font(p)?,
+                None => pv_audio::builtin_font(),
+            };
+            let opts = pv_audio::offline::OfflineOptions {
+                sample_rate,
+                sequence: pv_audio::SequenceOptions {
+                    force_piano: !all_instruments,
+                    skip_percussion: !pv_audio::has_drums(&font),
+                },
+                ..Default::default()
+            };
+            let t = std::time::Instant::now();
+            let end = score.duration + 2.0;
+            let pcm = pv_audio::offline::render(&score, &font, &opts, 0.0, end, |_| {})?;
+            let f = std::fs::File::create(&output).with_context(|| output.display().to_string())?;
+            pv_audio::wav::write_f32(std::io::BufWriter::new(f), &pcm, 2, sample_rate)?;
+            eprintln!(
+                "wrote {} ({end:.1} s of audio in {:.2} s)",
+                output.display(),
+                t.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
         Command::Designs => {
             for (id, src) in pv_design::BUILTIN {
                 let d = pv_design::from_toml(src)?.design;

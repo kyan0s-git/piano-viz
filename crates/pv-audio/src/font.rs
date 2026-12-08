@@ -5,8 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 /// The generated piano. Built on first use and shared for the life of the
 /// process.
+static FONT: OnceLock<Arc<SoundFont>> = OnceLock::new();
+
 pub fn builtin_font() -> Arc<SoundFont> {
-    static FONT: OnceLock<Arc<SoundFont>> = OnceLock::new();
     FONT.get_or_init(|| {
         let bytes = crate::piano::soundfont();
         Arc::new(
@@ -14,6 +15,11 @@ pub fn builtin_font() -> Arc<SoundFont> {
         )
     })
     .clone()
+}
+
+/// Whether `font` is the generated piano (and so gets its calibrated voicing).
+pub fn is_builtin(font: &Arc<SoundFont>) -> bool {
+    FONT.get().is_some_and(|f| Arc::ptr_eq(f, font))
 }
 
 /// Load a user SoundFont (SF2).
