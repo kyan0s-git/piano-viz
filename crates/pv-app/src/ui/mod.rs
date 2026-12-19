@@ -2,6 +2,7 @@
 //! timeline around a letterboxed preview. See docs/10-ui-ux.md.
 
 mod export;
+mod home;
 mod icons;
 mod inspector;
 pub mod theme;
@@ -45,6 +46,10 @@ pub enum Action {
     Record(bool),
     SaveMidi,
     LowLatency(bool),
+    /// Load the built-in demo piece, paused.
+    Demo,
+    /// Back to the start screen.
+    Home,
 }
 
 pub struct UiState {
@@ -65,6 +70,10 @@ pub struct UiState {
     pub reduce_motion: bool,
     last_beat: Option<i64>,
     click_on: Option<u8>,
+    /// The start screen, shown until a piece is opened.
+    pub home: bool,
+    /// Every setting, rather than the essentials.
+    pub advanced: bool,
 }
 
 impl Default for UiState {
@@ -85,6 +94,8 @@ impl Default for UiState {
             reduce_motion: false,
             last_beat: None,
             click_on: None,
+            home: true,
+            advanced: false,
         }
     }
 }
@@ -105,6 +116,8 @@ pub struct Cx<'a> {
     pub time: f64,
     pub live: &'a mut crate::live::Live,
     pub recent: &'a [PathBuf],
+    /// A MIDI file is being opened.
+    pub opening: bool,
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -127,6 +140,18 @@ fn shortcuts(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
     }
     if cx.live.active {
         live_keys(ctx, st, cx);
+        return;
+    }
+    if st.home {
+        // Nothing is loaded to play or seek: only the ways out.
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::O) {
+                cx.actions.push(Action::OpenMidi);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::Q) {
+                cx.actions.push(Action::Quit);
+            }
+        });
         return;
     }
     // With a control focused (Tab moves focus), Space, Enter and the arrows
@@ -291,6 +316,10 @@ pub fn draw(root: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     }
     st.export.frame_sync(cx.session);
 
+    if st.home && !cx.live.active {
+        egui::CentralPanel::no_frame().show(root, |ui| home::screen(ui, st, cx));
+        return;
+    }
     let chrome = st.panels && !cx.presentation;
     if chrome {
         let edge = Stroke::new(1.0, HAIRLINE);
@@ -337,7 +366,7 @@ pub fn draw(root: &mut Ui, st: &mut UiState, cx: &mut Cx) {
                     .stroke(edge)
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
-            .show(root, |ui| inspector::panel(ui, &mut st.search, cx));
+            .show(root, |ui| inspector::panel(ui, &mut st.search, &mut st.advanced, cx));
     }
     egui::CentralPanel::no_frame().show(root, |ui| {
         preview(ui, st, cx);
@@ -346,6 +375,15 @@ pub fn draw(root: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     calibration(root.ctx(), st, cx);
     export::dialog(root.ctx(), st, cx);
     export::progress(root.ctx(), &mut st.thumb, cx);
+}
+
+/// A menu entry that opens a submenu. egui marks these with "⏵", which
+/// the bundled fonts lack; "›" reads the same.
+fn submenu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+    let b = egui::Button::new(text)
+        .min_size(vec2(200.0, ROW))
+        .right_text(RichText::new("›").color(MUTED));
+    egui::containers::menu::SubMenuButton::from_button(b).ui(ui, content);
 }
 
 fn menu_item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -366,11 +404,14 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.spacing_mut().button_padding = vec2(10.0, 4.0);
         ui.menu_button("File", |ui| {
+            if menu_item(ui, "Start screen", "") {
+                cx.actions.push(Action::Home);
+            }
             if menu_item(ui, "Open MIDI…", "Ctrl O") {
                 cx.actions.push(Action::OpenMidi);
             }
             ui.add_enabled_ui(!cx.recent.is_empty(), |ui| {
-                ui.menu_button("Open recent", |ui| {
+                submenu(ui, "Open recent", |ui| {
                     for p in cx.recent {
                         let name = p.file_name().map_or_else(
                             || p.display().to_string(),
@@ -432,7 +473,7 @@ fn menu(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
                 cx.actions.push(Action::Presentation);
             }
             ui.separator();
-            ui.menu_button("Interface size", |ui| {
+            submenu(ui, "Interface size", |ui| {
                 let z = ui.ctx().zoom_factor();
                 for (f, name) in [
                     (0.9, "Small"),
@@ -755,8 +796,11 @@ fn timeline(ui: &mut Ui, cx: &mut Cx, end: f64) {
 fn sidebar(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
     tracks(ui, cx);
     live_panel(ui, st, cx);
-    design_picker(ui, cx);
-    sound(ui, cx);
+    // The essentials view picks its style on the right.
+    if st.advanced {
+        design_picker(ui, cx);
+    }
+    sound(ui, st.advanced, cx);
     ui.add_space(PAD);
 }
 
@@ -994,6 +1038,9 @@ fn live_panel(ui: &mut Ui, st: &mut UiState, cx: &mut Cx) {
             .color(TEXT_2),
         );
     }
+    if !st.advanced {
+        return;
+    }
     let mut along = live.play_along;
     if widgets::switch_row(ui, &mut along, "Play along with the piece")
         .on_hover_text("The loaded piece falls and plays while you play over it. Your keys light in a color of their own")
@@ -1130,7 +1177,10 @@ fn design_picker(ui: &mut Ui, cx: &mut Cx) {
     let s = &mut *cx.session;
     section_label(ui, "Design");
     let current = match &s.design_source {
-        DesignSource::Builtin(id) => pv_design::builtin(id).meta.name,
+        DesignSource::Builtin(id) => inspector::builtins()
+            .iter()
+            .find(|b| b.0 == *id)
+            .map_or_else(|| (*id).to_owned(), |b| b.1.clone()),
         DesignSource::File(p) => {
             p.file_name().map_or("file".into(), |n| n.to_string_lossy().into_owned())
         }
@@ -1190,7 +1240,7 @@ fn fill(ui: &Ui) -> f32 {
         .max(80.0)
 }
 
-fn sound(ui: &mut Ui, cx: &mut Cx) {
+fn sound(ui: &mut Ui, advanced: bool, cx: &mut Cx) {
     section_label(ui, "Sound");
     let font = match cx.transport.font().map(pv_audio::is_builtin) {
         Some(None) => "SoundFont",
@@ -1244,10 +1294,12 @@ fn sound(ui: &mut Ui, cx: &mut Cx) {
             cx.session.set_performance(m, k);
         }
     });
-    if matches!(
-        cx.session.performance,
-        pv_core::perform::Mode::Auto | pv_core::perform::Mode::Expressive
-    ) {
+    if advanced
+        && matches!(
+            cx.session.performance,
+            pv_core::perform::Mode::Auto | pv_core::perform::Mode::Expressive
+        )
+    {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Expression").color(TEXT_2))
                 .on_hover_text("How much: 100% is natural, more is more romantic");
@@ -1266,17 +1318,20 @@ fn sound(ui: &mut Ui, cx: &mut Cx) {
             .on_hover_text("The space around the piano. Exports use the same");
         let room = cx.transport.room();
         let name = pv_audio::master::Room::ALL.iter().find(|r| r.0 == room).map_or("", |r| r.1);
-        egui::ComboBox::from_id_salt("room")
-            .width(fill(ui))
-            .selected_text(name)
-            .show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("room").width(fill(ui)).selected_text(name).show_ui(
+            ui,
+            |ui| {
                 for (r, n) in pv_audio::master::Room::ALL {
                     if ui.selectable_label(r == room, n).clicked() {
                         cx.transport.set_room(r);
                     }
                 }
-            });
+            },
+        );
     });
+    if !advanced {
+        return;
+    }
     let mut opts = cx.transport.options();
     if widgets::switch_row(ui, &mut opts.force_piano, "Every track on piano")
         .on_hover_text("Ignore the instruments named in the file")
@@ -1413,7 +1468,7 @@ fn hint(p: &egui::Painter, rect: Rect) {
 }
 
 /// Messages, newest at the bottom, on the frame's lower left.
-fn toasts(p: &egui::Painter, rect: Rect, cx: &Cx) {
+pub(super) fn toasts(p: &egui::Painter, rect: Rect, cx: &Cx) {
     let mut y = rect.bottom() - PAD;
     for m in cx.session.messages.iter().rev().take(4) {
         let wrap = (rect.width() - 2.0 * PAD - 40.0).clamp(120.0, 520.0);

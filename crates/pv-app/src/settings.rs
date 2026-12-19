@@ -37,6 +37,12 @@ pub struct Settings {
     pub expression: f32,
     pub export: ExportPrefs,
     pub recent: Vec<PathBuf>,
+    /// The MIDI file open when the app last closed: reopened, paused.
+    pub last_midi: Option<PathBuf>,
+    /// A SoundFont in place of the built-in piano, reloaded on start.
+    pub soundfont: Option<PathBuf>,
+    /// Every setting shown, rather than the few most people need.
+    pub advanced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +78,9 @@ impl Default for Settings {
             expression: 1.0,
             export: ExportPrefs::default(),
             recent: Vec::new(),
+            last_midi: None,
+            soundfont: None,
+            advanced: false,
         }
     }
 }

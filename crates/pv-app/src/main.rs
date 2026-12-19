@@ -12,6 +12,7 @@ mod transport;
 mod ui;
 
 use anyhow::{Context, Result};
+use pv_audio::SoundFont;
 use pv_core::Score;
 use pv_render::{FrameParams, Gpu, Renderer, wgpu};
 use session::{DesignSource, Session};
@@ -82,6 +83,41 @@ pub struct State {
     recent: Vec<PathBuf>,
     /// A MIDI file being parsed off the UI thread: big files take seconds.
     loading: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Loaded, pv_midi::MidiError>>)>,
+    /// The SoundFont in use, when it isn't the built-in piano.
+    soundfont: Option<PathBuf>,
+    /// A SoundFont being read off the UI thread: some are hundreds of MB.
+    font_loading: Option<(PathBuf, FontResult)>,
+}
+
+type FontResult = std::sync::mpsc::Receiver<Result<Arc<SoundFont>, String>>;
+
+const DEMO_NAME: &str = "Demo — Bach, Prelude in C";
+
+/// Whether a file's title names the piece, rather than being a sequencer's
+/// placeholder ("control track", "Track 1", "Piano"...). If not, the file
+/// name is the better title.
+fn meaningful_title(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    let generic = [
+        "control track",
+        "conductor track",
+        "tempo track",
+        "untitled",
+        "piano",
+        "grand piano",
+        "acoustic grand piano",
+        "acoustic grand",
+        "midi",
+        "track",
+        "sequence",
+        "new song",
+        "song",
+    ];
+    let numbered = t
+        .strip_prefix("track")
+        .or_else(|| t.strip_prefix("untitled"))
+        .is_some_and(|r| r.trim().chars().all(|c| c.is_ascii_digit()));
+    t.chars().any(char::is_alphanumeric) && !generic.contains(&t.as_str()) && !numbered
 }
 
 impl ApplicationHandler for App {
@@ -217,12 +253,11 @@ impl State {
         let egui_renderer =
             egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
 
-        // First run: the demo, already on its way to playing. Never an empty
-        // grey window with a "File → Open" hint.
+        // The demo stands behind the start screen so there is always a
+        // score; nothing plays until asked.
         let demo = pv_midi::parse(&pv_midi::demo::prelude()).expect("demo parses");
-        let session = Session::new(demo, "Demo — Bach, Prelude in C");
-        let mut transport = Transport::new();
-        transport.play_when_ready();
+        let session = Session::new(demo, DEMO_NAME);
+        let transport = Transport::new();
 
         let renderer = Renderer::new(&gpu, PREVIEW_FORMAT, 16, 16, 1);
         let mut s = Self {
@@ -248,6 +283,8 @@ impl State {
             saved: settings::Settings::default(),
             last_saved: Instant::now(),
             recent: Vec::new(),
+            soundfont: None,
+            font_loading: None,
         };
         s.restore(settings::Settings::load());
         s.preview.renderer.set_score(&s.gpu, s.session.score.clone());
@@ -285,13 +322,16 @@ impl State {
                 self.loading = Some((path.to_path_buf(), rx));
             }
             "toml" | "pvd" => self.session.load_design_file(path),
-            "sf2" => match pv_audio::load_font(path) {
-                Ok(font) => {
-                    self.transport.set_font(font, &self.session.score);
-                    self.session.info(format!("SoundFont: {}", path.display()));
-                }
-                Err(e) => self.session.error(e.to_string()),
-            },
+            "sf2" => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let p = path.to_path_buf();
+                let wake = self.window.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(pv_audio::load_font(&p).map_err(|e| e.to_string()));
+                    wake.request_redraw();
+                });
+                self.font_loading = Some((path.to_path_buf(), rx));
+            }
             _ if path.is_dir() && path.join("design.toml").is_file() => {
                 self.session.load_design_file(path)
             }
@@ -355,7 +395,16 @@ impl State {
         self.live.remember(&st.devices);
         self.live.play_along = st.play_along;
         self.ui.export.apply_prefs(&st.export);
+        self.ui.advanced = st.advanced;
         self.recent = st.recent.clone();
+        // Last session's sound and piece, paused. Files that have gone
+        // away are forgotten quietly: the start screen shows instead.
+        if let Some(p) = st.soundfont.as_deref().filter(|p| p.is_file()) {
+            self.open_path(p);
+        }
+        if let Some(p) = st.last_midi.as_deref().filter(|p| p.is_file()) {
+            self.open_path(p);
+        }
         self.saved = st;
         ui::set_reduce_motion(&self.egui_ctx, self.ui.reduce_motion);
     }
@@ -388,6 +437,18 @@ impl State {
                 .unwrap_or(2) as u8,
             export: self.ui.export.prefs(),
             recent: self.recent.clone(),
+            last_midi: if self.ui.home {
+                None
+            } else {
+                // While one is still opening, keep the one being opened.
+                self.loading.as_ref().map(|l| l.0.clone()).or_else(|| self.ui.midi_path.clone())
+            },
+            soundfont: self
+                .font_loading
+                .as_ref()
+                .map(|l| l.0.clone())
+                .or_else(|| self.soundfont.clone()),
+            advanced: self.ui.advanced,
         }
     }
 
@@ -415,6 +476,27 @@ impl State {
 
     /// Take a background parse's result once it is ready.
     fn finish_loading(&mut self) {
+        if let Some((path, rx)) = &self.font_loading {
+            match rx.try_recv() {
+                Ok(Ok(font)) => {
+                    let path = path.clone();
+                    self.font_loading = None;
+                    self.transport.set_font(font, &self.session.score);
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    self.session.info(format!("SoundFont: {name}"));
+                    self.soundfont = Some(path);
+                }
+                Ok(Err(e)) => {
+                    self.font_loading = None;
+                    self.session.error(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.font_loading = None,
+            }
+        }
         let Some((path, rx)) = &self.loading else { return };
         match rx.try_recv() {
             Ok(result) => {
@@ -441,7 +523,7 @@ impl State {
 
     fn load_score(&mut self, loaded: Loaded, path: &Path) {
         let Loaded { original, performed, report } = loaded;
-        let name = original.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+        let name = original.title.clone().filter(|t| meaningful_title(t)).unwrap_or_else(|| {
             path.file_stem().map_or("Untitled".into(), |s| s.to_string_lossy().into_owned())
         });
         self.session.set_score(original, performed, &report, &name);
@@ -452,6 +534,7 @@ impl State {
         self.transport.set_score(&self.session.score, &self.session.silenced());
         self.ui.midi_path = Some(path.to_path_buf());
         self.window.set_title(&format!("{name} — piano-viz"));
+        self.ui.home = false;
     }
 
     /// Enter or leave live mode. Live notes rise from the keys; playback
@@ -560,7 +643,10 @@ impl State {
 
         // The preview renders first, into its texture; egui then shows it.
         // Paused during export, which has the GPU to itself.
+        // Nothing to render behind the start screen.
+        let on_home = self.ui.home && !self.live.active;
         if self.export.is_none()
+            && !on_home
             && let Some((_, view)) = &self.preview.texture
         {
             self.preview.renderer.render(
@@ -589,6 +675,7 @@ impl State {
                 time: t,
                 live: &mut self.live,
                 recent: &self.recent,
+                opening: self.loading.is_some(),
             };
             ui::draw(root, &mut self.ui, &mut cx);
         });
@@ -729,8 +816,22 @@ impl State {
                 }
             }
             Action::BuiltinPiano => {
+                self.font_loading = None;
+                self.soundfont = None;
                 self.transport.set_font(pv_audio::builtin_font(), &self.session.score);
                 self.session.info("Built-in piano".into());
+            }
+            Action::Demo => {
+                let demo = pv_midi::parse(&pv_midi::demo::prelude()).expect("demo parses");
+                let (mode, k) = (self.session.performance, self.session.expression);
+                self.loading = None;
+                self.load_score(Loaded::new(demo, mode, k), Path::new(""));
+                self.ui.midi_path = None;
+                self.window.set_title("piano-viz");
+            }
+            Action::Home => {
+                self.transport.pause();
+                self.ui.home = true;
             }
             Action::Builtin(id) => {
                 self.session.set_design(pv_design::builtin(id), DesignSource::Builtin(id), None);
@@ -938,5 +1039,20 @@ impl Loaded {
     fn new(original: Score, mode: pv_core::perform::Mode, strength: f32) -> Self {
         let (performed, report) = pv_core::perform::perform(original.clone(), mode, strength);
         Self { original, performed, report }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meaningful_title;
+
+    #[test]
+    fn placeholder_titles_give_way_to_the_file_name() {
+        for t in ["control track", "Track 1", "  ", "Piano", "untitled 3", "---"] {
+            assert!(!meaningful_title(t), "{t:?}");
+        }
+        for t in ["Clair de lune", "Prelude in C major, BWV 846", "Track and Field Rag"] {
+            assert!(meaningful_title(t), "{t:?}");
+        }
     }
 }

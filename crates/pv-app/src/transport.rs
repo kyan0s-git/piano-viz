@@ -22,8 +22,6 @@ pub struct Transport {
     options: SequenceOptions,
     /// Why there's no sound, for the status bar.
     pub audio_status: String,
-    /// Start playing as soon as audio is ready (first run).
-    autoplay: bool,
     low_latency: bool,
     room: pv_audio::Room,
     /// Counts audio engines started, so live input can follow a reopened device.
@@ -47,7 +45,6 @@ impl Transport {
             muted: Vec::new(),
             options: SequenceOptions::default(),
             audio_status: "preparing piano…".into(),
-            autoplay: false,
             low_latency: false,
             room: pv_audio::Room::default(),
             generation: 0,
@@ -76,8 +73,7 @@ impl Transport {
 
     fn use_font(&mut self, font: Arc<SoundFont>, score: &Score) {
         let position = self.now();
-        let playing = self.is_playing() || self.autoplay;
-        self.autoplay = false;
+        let playing = self.is_playing();
         self.font = Some(font.clone());
         if let Some((e, _)) = &mut self.engine {
             if let Err(err) = e.set_font(&font) {
@@ -119,15 +115,6 @@ impl Transport {
 
     pub fn audio_ready(&self) -> bool {
         self.pending.is_none()
-    }
-
-    /// Start as soon as audio is ready, or now if it never will be.
-    pub fn play_when_ready(&mut self) {
-        if self.pending.is_some() {
-            self.autoplay = true;
-        } else {
-            self.play();
-        }
     }
 
     pub fn set_font(&mut self, font: Arc<SoundFont>, score: &Score) {
@@ -172,7 +159,7 @@ impl Transport {
     pub fn is_playing(&self) -> bool {
         match &self.engine {
             Some((e, _)) => e.is_playing(),
-            None => self.since.is_some() || self.autoplay,
+            None => self.since.is_some(),
         }
     }
 
@@ -188,7 +175,6 @@ impl Transport {
     }
 
     pub fn pause(&mut self) {
-        self.autoplay = false;
         match &mut self.engine {
             Some((e, _)) => e.pause(),
             None => {

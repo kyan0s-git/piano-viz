@@ -170,10 +170,166 @@ fn section(
     });
 }
 
-pub fn panel(ui: &mut Ui, search: &mut String, cx: &mut Cx) {
+/// Built-in Designs: id, name, description. Parsed once.
+pub fn builtins() -> &'static [(&'static str, String, String)] {
+    static LIST: std::sync::OnceLock<Vec<(&'static str, String, String)>> =
+        std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        BUILTIN
+            .iter()
+            .map(|(id, _)| {
+                let m = builtin(id).meta;
+                (*id, m.name, m.description)
+            })
+            .collect()
+    })
+}
+
+/// "Essentials" or "All settings", at the top of the panel.
+fn mode_switch(ui: &mut Ui, advanced: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Look").font(medium(12.0)).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (on, text, hint) in [
+                (true, "All", "Every setting the Design has"),
+                (false, "Essentials", "The few settings that change the look most"),
+            ] {
+                let sel = *advanced == on;
+                let r = ui
+                    .add(
+                        egui::Button::selectable(
+                            sel,
+                            RichText::new(text).size(12.0).color(if sel { TEXT } else { TEXT_2 }),
+                        )
+                        .min_size(egui::vec2(0.0, 24.0)),
+                    )
+                    .on_hover_text(hint);
+                if r.clicked() {
+                    *advanced = on;
+                }
+            }
+        });
+    });
+}
+
+/// The essentials: a style to start from and the handful of settings that
+/// change the look most. The full inspector is one click away.
+fn simple(ui: &mut Ui, cx: &mut Cx) {
+    let current = match &cx.session.design_source {
+        super::DesignSource::Builtin(id) => Some(*id),
+        _ => None,
+    };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(GAP);
+        ui.label(RichText::new("Style").font(medium(13.5)).color(TEXT));
+        ui.add_space(4.0);
+        for (id, name, desc) in builtins() {
+            let sel = current == Some(*id);
+            let (rect, r) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::click());
+            let p = ui.painter();
+            if sel || r.hovered() {
+                p.rect_filled(
+                    rect,
+                    egui::CornerRadius::same(R_CONTROL),
+                    if sel { RAISED } else { HOVER.gamma_multiply(0.6) },
+                );
+            }
+            if sel {
+                p.rect_filled(
+                    egui::Rect::from_min_size(
+                        rect.left_top() + egui::vec2(0.0, 10.0),
+                        egui::vec2(3.0, 24.0),
+                    ),
+                    egui::CornerRadius::same(2),
+                    ACCENT,
+                );
+            }
+            p.text(
+                rect.left_top() + egui::vec2(12.0, 5.0),
+                egui::Align2::LEFT_TOP,
+                name,
+                egui::FontId::proportional(14.0),
+                TEXT,
+            );
+            p.text(
+                rect.left_bottom() + egui::vec2(12.0, -5.0),
+                egui::Align2::LEFT_BOTTOM,
+                desc,
+                egui::FontId::proportional(11.5),
+                MUTED,
+            );
+            if r.clicked() && !sel {
+                cx.actions.push(super::Action::Builtin(id));
+            }
+        }
+        ui.add_space(SECTION_ABOVE - GAP);
+        let def = Design::default();
+        let d = &mut cx.session.design;
+        let mut changed = false;
+        section(ui, "Adjust", "", true, &mut changed, |ui, r| {
+            r.choice(
+                ui,
+                "Color by",
+                &mut d.notes.color.source,
+                def.notes.color.source,
+                &[
+                    (ColorSource::Track, "Track"),
+                    (ColorSource::Hand, "Hand"),
+                    (ColorSource::PitchClass, "Pitch class"),
+                    (ColorSource::Velocity, "Velocity"),
+                    (ColorSource::Fixed, "Single color"),
+                ],
+            );
+            r.float(ui, "Brightness", &mut d.notes.intensity, def.notes.intensity, 0.0..=4.0);
+            let b = &mut d.post.bloom;
+            let mut glow = if b.enabled { b.intensity } else { 0.0 };
+            let before = glow;
+            r.float(ui, "Glow", &mut glow, def.post.bloom.intensity, 0.0..=2.0);
+            if glow != before {
+                b.enabled = glow > 0.0;
+                if glow > 0.0 {
+                    b.intensity = glow;
+                }
+            }
+            let mut sparks = d.particles.iter().any(|e| e.enabled);
+            let had = sparks;
+            r.toggle(ui, "Sparks", &mut sparks, true);
+            if sparks != had {
+                d.particles.iter_mut().for_each(|e| e.enabled = sparks);
+            }
+            r.float_unit(
+                ui,
+                "Notes ahead",
+                &mut d.layout.lookahead,
+                def.layout.lookahead,
+                0.8..=8.0,
+                " s",
+            );
+            r.float(ui, "Keyboard size", &mut d.keyboard.height, def.keyboard.height, 0.0..=0.3);
+        });
+        if changed {
+            cx.session.edited();
+        }
+        ui.add_space(GAP);
+        ui.label(
+            RichText::new("Every other setting is under All. Right-click a setting to reset it.")
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(20.0);
+    });
+}
+
+pub fn panel(ui: &mut Ui, search: &mut String, advanced: &mut bool, cx: &mut Cx) {
     ui.add_space(SECTION_ABOVE - SECTION_BELOW - GAP);
-    ui.label(RichText::new("Look").font(medium(12.0)).color(MUTED));
+    mode_switch(ui, advanced);
     ui.add_space(SECTION_BELOW - GAP);
+    if !*advanced {
+        simple(ui, cx);
+        return;
+    }
     // Search, with its icon inside the field.
     let r = ui.add(
         egui::TextEdit::singleline(search)
