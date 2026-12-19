@@ -108,8 +108,10 @@ fn vs_glow(@builtin(vertex_index) vi: u32, @builtin(instance_index) p: u32) -> G
     let cx = key_center(p);
     let hw = (k.x1 - k.x0) * g.size.x * 0.5;
     let top = kb_top();
-    let lo = vec2f(cx - hw - r * 1.5, top - r * 0.5);
-    let hi = vec2f(cx + hw + r * 1.5, top + r * 4.0);
+    // The quad must reach past where the light fades out: fs_glow brings
+    // it to exactly zero at these edges, so there is no visible seam.
+    let lo = vec2f(cx - hw - r * GLOW_SIDE, top - r * GLOW_BELOW);
+    let hi = vec2f(cx + hw + r * GLOW_SIDE, top + r * GLOW_ABOVE);
     let world = mix(lo, hi, quad_corner(vi));
     // A bright flash at the moment of the strike, settling to a steady glow.
     let flash = 1.0 + 1.5 * exp(-k.age * 10.0);
@@ -120,11 +122,28 @@ fn vs_glow(@builtin(vertex_index) vi: u32, @builtin(instance_index) p: u32) -> G
     return out;
 }
 
+/// How far the glow quad reaches, in glow radii.
+const GLOW_ABOVE: f32 = 8.0;
+const GLOW_BELOW: f32 = 0.75;
+const GLOW_SIDE: f32 = 2.0;
+
+/// 1 at 0, falling smoothly to exactly 0 (with zero slope) at 1.
+fn fade_out(t: f32) -> f32 {
+    let u = clamp(1.0 - t * t, 0.0, 1.0);
+    return u * u;
+}
+
 @fragment
 fn fs_glow(in: GlowOut) -> @location(0) vec4f {
-    let dx = max(abs(in.world.x - in.info.x) - in.info.y * 0.6, 0.0) / (in.info.z * 0.6);
-    let dy = (in.world.y - kb_top()) / in.info.z;
-    let fall = exp(-dx * dx) * select(exp(-dy * 1.1), exp(-dy * dy * 16.0), dy < 0.0);
+    let hw = in.info.y;
+    let r = in.info.z;
+    let ax = max(abs(in.world.x - in.info.x) - hw * 0.6, 0.0);
+    let dx = ax / (r * 0.6);
+    let dy = (in.world.y - kb_top()) / r;
+    let up = exp(-dy * 1.1) * fade_out(dy / GLOW_ABOVE);
+    let down = exp(-dy * dy * 16.0) * fade_out(-dy / GLOW_BELOW);
+    let side = exp(-dx * dx) * fade_out(ax / (hw * 0.4 + r * GLOW_SIDE));
+    let fall = side * select(up, down, dy < 0.0);
     return additive(in.color * fall * in.info.w * 0.35);
 }
 
@@ -148,6 +167,7 @@ fn vs_line(@builtin(vertex_index) vi: u32) -> LineOut {
 fn fs_line(in: LineOut) -> @location(0) vec4f {
     let d = (in.world.y - kb_top()) / max(g.kb_b.z, 0.5);
     let core = exp(-d * d * 2.0);
-    let halo = exp(-abs(d) * 0.9) * 0.25;
+    // The quad ends at |d| = 4: fade the halo to zero there, not a step.
+    let halo = exp(-abs(d) * 0.9) * 0.25 * fade_out(abs(d) / 4.0);
     return additive(g.strike_color.rgb * g.kb_b.w * (core + halo));
 }

@@ -134,6 +134,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PartO
 fn fs(in: PartOut) -> @location(0) vec4f {
     let d2 = dot(in.local, in.local);
     let core = exp(-d2 * 1.5);
-    let halo = exp(-d2 * 0.25) * 0.12;
+    // The quad's edge is at least 3 core radii out: end the halo there,
+    // smoothly, or big bright sprites show as faint squares.
+    let t = clamp(1.0 - d2 / 9.0, 0.0, 1.0);
+    let halo = exp(-d2 * 0.25) * 0.12 * t * t;
     return additive(in.color * (core + halo));
 }
