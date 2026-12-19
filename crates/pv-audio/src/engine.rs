@@ -2,8 +2,9 @@
 //! playhead; everything else talks to it through lock-free queues and reads
 //! the playhead it publishes. See docs/06-audio.md.
 
+use crate::master::{Master, Room};
 use crate::sequencer::{Chase, Player, Sequence, SequenceOptions, TrackMask};
-use crate::{AudioError, Voicing, limit, new_synth};
+use crate::{AudioError, Voicing, new_synth};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use pv_core::{Clock, Score};
 use rustysynth::{SoundFont, Synthesizer};
@@ -22,6 +23,7 @@ enum Command {
     },
     Sequence(Arc<Sequence>),
     Synth(Box<Synthesizer>, Box<Voicing>),
+    Master(Box<Master>),
     Volume(f32),
     Mute(TrackMask),
     Speed(f64),
@@ -63,6 +65,7 @@ enum Trash {
     Sequence(Arc<Sequence>),
     Synth(Box<Synthesizer>),
     Voicing(Box<Voicing>),
+    Master(Box<Master>),
     Chase(Box<Chase>),
     Live(rtrb::Consumer<[u8; 3]>),
 }
@@ -108,7 +111,11 @@ impl Clock for EngineClock {
 impl Engine {
     /// Open the default output device. `buffer_frames` trades latency for
     /// underrun safety: 512 for playback, 256 for live play.
-    pub fn start(font: Arc<SoundFont>, buffer_frames: Option<u32>) -> Result<Self, AudioError> {
+    pub fn start(
+        font: Arc<SoundFont>,
+        buffer_frames: Option<u32>,
+        room: Room,
+    ) -> Result<Self, AudioError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -146,6 +153,7 @@ impl Engine {
             sequence: sequence.clone(),
             player: Player::with_velocity(voicing.velocity),
             voicing: Box::new(voicing),
+            master: Box::new(Master::new(sample_rate, room)),
             playing: false,
             volume: 1.0,
             channels: config.channels.max(1) as usize,
@@ -229,6 +237,13 @@ impl Engine {
         self.shared.position.store(sample, Ordering::Release);
         let chase = Box::new(self.sequence.chase(sample));
         self.send(Command::Seek { sample, chase });
+    }
+
+    /// Change the room around the piano. Built here, so the audio thread
+    /// never allocates.
+    pub fn set_room(&mut self, room: Room) {
+        let m = Master::new(self.shared.sample_rate, room);
+        self.send(Command::Master(Box::new(m)));
     }
 
     pub fn set_volume(&mut self, v: f32) {
@@ -324,6 +339,7 @@ struct Callback {
     sequence: Arc<Sequence>,
     player: Player,
     voicing: Box<Voicing>,
+    master: Box<Master>,
     playing: bool,
     volume: f32,
     channels: usize,
@@ -340,7 +356,11 @@ impl Callback {
     ) {
         self.handle_commands();
         if let Some(live) = &mut self.live {
-            while let Ok([status, d1, d2]) = live.pop() {
+            while let Ok([status, d1, mut d2]) = live.pop() {
+                // Keyboards get the same velocity response as playback.
+                if status & 0xF0 == 0x90 && d2 > 0 {
+                    d2 = self.voicing.velocity[d2 as usize & 127];
+                }
                 self.synth.process_midi_message(
                     (status & 15) as i32,
                     (status & 0xF0) as i32,
@@ -352,7 +372,9 @@ impl Callback {
 
         let ts = info.timestamp();
         if let Some(lat) = ts.playback.checked_duration_since(ts.callback) {
-            self.shared.latency.store(lat.as_secs_f64().to_bits(), Ordering::Relaxed);
+            // Plus the limiter's lookahead: sound leaves it that much later.
+            let extra = self.master.latency() as f64 / self.shared.sample_rate as f64;
+            self.shared.latency.store((lat.as_secs_f64() + extra).to_bits(), Ordering::Relaxed);
         }
 
         let ch = self.channels;
@@ -367,8 +389,13 @@ impl Callback {
                 self.synth.render(l, r);
             }
             self.voicing.process(l, r);
+            for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+                *a *= self.volume;
+                *b *= self.volume;
+            }
+            self.master.process(l, r);
             for (i, frame) in frame_chunk.chunks_exact_mut(ch).enumerate() {
-                let (a, b) = (limit(l[i] * self.volume), limit(r[i] * self.volume));
+                let (a, b) = (l[i], r[i]);
                 for (c, s) in frame.iter_mut().enumerate() {
                     *s = T::from_sample(match c {
                         0 => a,
@@ -413,6 +440,10 @@ impl Callback {
                     let _ = self.trash.push(Trash::Synth(old));
                     let old = std::mem::replace(&mut self.voicing, voicing);
                     let _ = self.trash.push(Trash::Voicing(old));
+                }
+                Command::Master(m) => {
+                    let old = std::mem::replace(&mut self.master, m);
+                    let _ = self.trash.push(Trash::Master(old));
                 }
                 Command::Volume(v) => self.volume = v,
                 Command::Mute(m) => self.player.muted = m,

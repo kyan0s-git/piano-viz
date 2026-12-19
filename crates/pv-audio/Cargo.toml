@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 cpal.workspace = true
+lewton.workspace = true
 pv-core.workspace = true
 rtrb.workspace = true
 rustysynth.workspace = true

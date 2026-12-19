@@ -3,6 +3,8 @@
 
 mod engine;
 mod font;
+pub mod grand;
+pub mod master;
 pub mod offline;
 pub mod piano;
 pub mod sequencer;
@@ -11,7 +13,8 @@ pub mod tone;
 pub mod wav;
 
 pub use engine::{Engine, EngineClock, LiveSender};
-pub use font::{builtin_font, has_drums, is_builtin, load_font};
+pub use font::{Builtin, builtin_font, builtin_kind, has_drums, is_builtin, load_font};
+pub use master::Room;
 pub use rustysynth::SoundFont;
 pub use sequencer::{SequenceOptions, TrackMask};
 
@@ -25,10 +28,12 @@ pub enum AudioError {
     Io(String),
 }
 
-/// rustysynth defaults to 0.5, which leaves typical piano music peaking
-/// around -16 dBFS. This puts the demo near -6 dBFS; the limiter below
-/// catches the rare dense chord that would go over.
-const MASTER_GAIN: f32 = 3.0;
+/// Gain staging, measured on MAESTRO performances: the loudest virtuoso
+/// piece (Balakirev's Islamey) lands at -15.6 LUFS with the limiter
+/// touching 0.001% of samples; Chopin's first Ballade at -18.5, Debussy at
+/// -25. As on a classical recording, quiet music stays quiet: nothing here
+/// evens out dynamics, and the limiter is a safety net, not a sound.
+const MASTER_GAIN: f32 = 1.2;
 
 /// Per-font output processing: the built-in piano gets its calibrated
 /// voicing (see [`tone`]); any other SoundFont is left as authored.
@@ -39,13 +44,15 @@ pub(crate) struct Voicing {
 
 impl Voicing {
     pub fn for_font(font: &std::sync::Arc<SoundFont>, sample_rate: u32) -> Self {
-        if font::is_builtin(font) {
-            Self {
+        match font::is_builtin(font) {
+            // Calibrated against recordings (docs/14-accuracy.md).
+            Some(font::Builtin::Generated) => Self {
                 tone: Some(tone::Tone::new(sample_rate)),
                 velocity: tone::velocity_table(tone::VELOCITY_EXPONENT),
-            }
-        } else {
-            Self { tone: None, velocity: tone::velocity_table(1.0) }
+            },
+            // Real recordings already carry the instrument's tone.
+            Some(font::Builtin::Grand) => Self { tone: None, velocity: grand::velocity_table() },
+            None => Self { tone: None, velocity: tone::velocity_table(1.0) },
         }
     }
 
@@ -62,23 +69,14 @@ pub(crate) fn new_synth(
     sample_rate: u32,
 ) -> Result<rustysynth::Synthesizer, AudioError> {
     let mut s = rustysynth::SynthesizerSettings::new(sample_rate as i32);
-    s.maximum_polyphony = 128;
+    // The room comes from the master chain (see [`master`]), the same for
+    // every SoundFont, so the synth's own reverb would only double it.
+    s.enable_reverb_and_chorus = false;
+    // A pedalled passage on a stereo piano easily holds a hundred voices;
+    // running out means cutting one off mid-ring.
+    s.maximum_polyphony = 256;
     let mut synth = rustysynth::Synthesizer::new(font, &s)
         .map_err(|e| AudioError::SoundFont(format!("{e:?}")))?;
     synth.set_master_volume(MASTER_GAIN);
     Ok(synth)
-}
-
-/// Soft limiter: transparent below 0.8, then a tanh knee that approaches
-/// but never reaches full scale. Stateless, so offline renders stay
-/// bit-reproducible and identical to playback.
-#[inline]
-pub fn limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
-    let a = x.abs();
-    if a <= KNEE {
-        x
-    } else {
-        x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh())
-    }
 }

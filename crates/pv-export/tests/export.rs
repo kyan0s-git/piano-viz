@@ -42,6 +42,7 @@ fn job(settings: Settings) -> Job {
         font: pv_audio::builtin_font(),
         sequence: Default::default(),
         volume: 1.0,
+        room: Default::default(),
         settings,
     }
 }

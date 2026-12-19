@@ -1099,15 +1099,15 @@ fn design_picker(ui: &mut Ui, cx: &mut Cx) {
 fn sound(ui: &mut Ui, cx: &mut Cx) {
     let s = &mut *cx.session;
     section_label(ui, "Sound");
-    let font = if cx.transport.font().is_some_and(|f| !pv_audio::is_builtin(f)) {
-        "SoundFont"
-    } else {
-        "Built-in piano"
+    let font = match cx.transport.font().map(pv_audio::is_builtin) {
+        Some(None) => "SoundFont",
+        Some(Some(pv_audio::Builtin::Generated)) => "Synthesized piano",
+        _ => "Concert grand",
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(font).color(TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if font != "Built-in piano"
+            if font == "SoundFont"
                 && ui
                     .add(
                         egui::Label::new(RichText::new("Use built-in").size(12.0).color(TEXT_2))
@@ -1125,6 +1125,22 @@ fn sound(ui: &mut Ui, cx: &mut Cx) {
     {
         cx.actions.push(Action::OpenSoundFont);
     }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Room").color(TEXT_2))
+            .on_hover_text("The space around the piano. Exports use the same");
+        let room = cx.transport.room();
+        let name = pv_audio::master::Room::ALL.iter().find(|r| r.0 == room).map_or("", |r| r.1);
+        egui::ComboBox::from_id_salt("room")
+            .width(ui.available_width())
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for (r, n) in pv_audio::master::Room::ALL {
+                    if ui.selectable_label(r == room, n).clicked() {
+                        cx.transport.set_room(r);
+                    }
+                }
+            });
+    });
     let mut opts = cx.transport.options();
     if widgets::switch_row(ui, &mut opts.force_piano, "Every track on piano")
         .on_hover_text("Ignore the instruments named in the file")

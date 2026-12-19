@@ -23,6 +23,7 @@ for b in piano-viz pv; do
 done
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 cp packaging/icons/piano-viz.icns "$app/Contents/Resources/piano-viz.icns"
+cp assets/grand.pvgrand "$app/Contents/Resources/grand.pvgrand"
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$app"
 else

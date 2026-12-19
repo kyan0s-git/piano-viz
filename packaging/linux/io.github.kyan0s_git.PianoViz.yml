@@ -30,6 +30,7 @@ modules:
       - cargo --offline build --release --bins
       - install -Dm755 target/release/piano-viz /app/bin/piano-viz
       - install -Dm755 target/release/pv /app/bin/pv
+      - install -Dm644 assets/grand.pvgrand /app/share/piano-viz/grand.pvgrand
       - install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.desktop -t /app/share/applications
       - install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.metainfo.xml -t /app/share/metainfo
       - for n in 16 24 32 48 64 128 256 512; do install -Dm644 packaging/icons/piano-viz-$n.png /app/share/icons/hicolor/${n}x${n}/apps/io.github.kyan0s_git.PianoViz.png; done

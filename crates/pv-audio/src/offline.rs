@@ -1,8 +1,9 @@
 //! Faster-than-real-time rendering for export: the same sequencer and synth
 //! as playback, so the exported audio is what was auditioned.
 
+use crate::master::{Master, Room};
 use crate::sequencer::{Player, Sequence, SequenceOptions, TrackMask};
-use crate::{AudioError, Voicing, limit, new_synth};
+use crate::{AudioError, Voicing, new_synth};
 use pv_core::Score;
 use rustysynth::SoundFont;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ pub struct OfflineOptions {
     pub sequence: SequenceOptions,
     pub muted: TrackMask,
     pub volume: f32,
+    pub room: Room,
 }
 
 impl Default for OfflineOptions {
@@ -21,6 +23,7 @@ impl Default for OfflineOptions {
             sequence: SequenceOptions::default(),
             muted: TrackMask::default(),
             volume: 1.0,
+            room: Room::default(),
         }
     }
 }
@@ -93,6 +96,7 @@ fn render_blocks(
     let sr = opts.sample_rate;
     let mut synth = new_synth(font, sr).map_err(BlockError::Audio)?;
     let mut voicing = Voicing::for_font(font, sr);
+    let mut master = Master::new(sr, opts.room);
     let seq = Sequence::new(score, sr, opts.sequence);
     let mut player = Player::default();
     player.muted = opts.muted;
@@ -109,10 +113,15 @@ fn render_blocks(
         let n = BLOCK.min(total - done);
         player.render(&seq, &mut synth, &mut l[..n], &mut r[..n]);
         voicing.process(&mut l[..n], &mut r[..n]);
+        for (a, b) in l[..n].iter_mut().zip(r[..n].iter_mut()) {
+            *a *= opts.volume;
+            *b *= opts.volume;
+        }
+        master.process(&mut l[..n], &mut r[..n]);
         out.clear();
         for i in 0..n {
-            out.push(limit(l[i] * opts.volume));
-            out.push(limit(r[i] * opts.volume));
+            out.push(l[i]);
+            out.push(r[i]);
         }
         sink(&out).map_err(BlockError::Io)?;
         done += n;

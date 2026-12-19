@@ -3,23 +3,49 @@ use rustysynth::SoundFont;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-/// The generated piano. Built on first use and shared for the life of the
-/// process.
-static FONT: OnceLock<Arc<SoundFont>> = OnceLock::new();
-
-pub fn builtin_font() -> Arc<SoundFont> {
-    FONT.get_or_init(|| {
-        let bytes = crate::piano::soundfont();
-        Arc::new(
-            SoundFont::new(&mut std::io::Cursor::new(bytes)).expect("generated SoundFont is valid"),
-        )
-    })
-    .clone()
+/// Which instrument the built-in piano turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    /// The sampled concert grand (see [`crate::grand`]).
+    Grand,
+    /// The synthesized piano: used when the grand's samples aren't found.
+    Generated,
 }
 
-/// Whether `font` is the generated piano (and so gets its calibrated voicing).
-pub fn is_builtin(font: &Arc<SoundFont>) -> bool {
-    FONT.get().is_some_and(|f| Arc::ptr_eq(f, font))
+/// The built-in piano. Built on first use and shared for the life of the
+/// process.
+static FONT: OnceLock<(Arc<SoundFont>, Builtin)> = OnceLock::new();
+
+fn builtin() -> &'static (Arc<SoundFont>, Builtin) {
+    FONT.get_or_init(|| {
+        let grand = crate::grand::find()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| crate::grand::soundfont(&b).ok())
+            .and_then(|sf| SoundFont::new(&mut std::io::Cursor::new(sf)).ok());
+        match grand {
+            Some(f) => (Arc::new(f), Builtin::Grand),
+            None => {
+                let bytes = crate::piano::soundfont();
+                let f = SoundFont::new(&mut std::io::Cursor::new(bytes))
+                    .expect("generated SoundFont is valid");
+                (Arc::new(f), Builtin::Generated)
+            }
+        }
+    })
+}
+
+pub fn builtin_font() -> Arc<SoundFont> {
+    builtin().0.clone()
+}
+
+/// Which built-in piano this is, once it has been loaded.
+pub fn builtin_kind() -> Option<Builtin> {
+    FONT.get().map(|b| b.1)
+}
+
+/// Whether `font` is the built-in piano, and which one.
+pub fn is_builtin(font: &Arc<SoundFont>) -> Option<Builtin> {
+    FONT.get().filter(|(f, _)| Arc::ptr_eq(f, font)).map(|b| b.1)
 }
 
 /// Load a user SoundFont (SF2).

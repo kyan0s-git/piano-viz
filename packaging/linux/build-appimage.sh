@@ -8,6 +8,7 @@ cargo build --release --bins
 app="$(mktemp -d)/AppDir"
 install -Dm755 target/release/piano-viz "$app/usr/bin/piano-viz"
 install -Dm755 target/release/pv "$app/usr/bin/pv"
+install -Dm644 assets/grand.pvgrand "$app/usr/share/piano-viz/grand.pvgrand"
 install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.desktop "$app/usr/share/applications/io.github.kyan0s_git.PianoViz.desktop"
 install -Dm644 packaging/linux/io.github.kyan0s_git.PianoViz.metainfo.xml "$app/usr/share/metainfo/io.github.kyan0s_git.PianoViz.appdata.xml"
 for n in 16 24 32 48 64 128 256 512; do

@@ -394,6 +394,7 @@ pub fn dialog(ctx: &egui::Context, st: &mut UiState, cx: &mut Cx) {
             track_order: s.track_order.clone(),
             sequence: cx.transport.options(),
             volume: cx.transport.volume(),
+            room: cx.transport.room(),
             settings: st.export.settings(s.loop_range),
         };
         cx.actions.push(Action::StartExport(Box::new(job)));

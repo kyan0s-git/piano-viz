@@ -24,7 +24,7 @@ jobs:
         run: |
           v=${GITHUB_REF_NAME#v}
           mkdir -p "piano-viz-$v-linux-x86_64"
-          cp target/release/piano-viz target/release/pv LICENSE-* README.md "piano-viz-$v-linux-x86_64/"
+          cp target/release/piano-viz target/release/pv assets/grand.pvgrand LICENSE-* README.md "piano-viz-$v-linux-x86_64/"
           tar czf "dist/piano-viz-$v-linux-x86_64.tar.gz" "piano-viz-$v-linux-x86_64"
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: dist/* }
@@ -85,7 +85,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           $v = "${{ github.ref_name }}".TrimStart("v")
           makensis /DVERSION=$v packaging\windows\installer.nsi
-          Compress-Archive -Path target\release\piano-viz.exe, target\release\pv.exe, LICENSE-*, README.md -DestinationPath "dist\piano-viz-$v-windows-x86_64.zip"
+          Compress-Archive -Path target\release\piano-viz.exe, target\release\pv.exe, assets\grand.pvgrand, LICENSE-*, README.md -DestinationPath "dist\piano-viz-$v-windows-x86_64.zip"
       - name: Sign installer
         if: env.SIGN_CERT != ''
         shell: pwsh

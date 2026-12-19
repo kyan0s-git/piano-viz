@@ -56,6 +56,7 @@ pub fn soundfont() -> Vec<u8> {
             data,
             rate: SAMPLE_RATE,
             root,
+            loop_points: None,
         })
         .collect();
 

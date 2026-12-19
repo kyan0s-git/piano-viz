@@ -8,6 +8,7 @@ pub mod generator {
     pub const REVERB_SEND: u16 = 16;
     pub const PAN: u16 = 17;
     pub const ATTACK_VOL_ENV: u16 = 34;
+    pub const HOLD_VOL_ENV: u16 = 35;
     pub const DECAY_VOL_ENV: u16 = 36;
     pub const SUSTAIN_VOL_ENV: u16 = 37;
     pub const RELEASE_VOL_ENV: u16 = 38;
@@ -15,8 +16,11 @@ pub mod generator {
     pub const KEY_RANGE: u16 = 43;
     pub const VEL_RANGE: u16 = 44;
     pub const INITIAL_ATTENUATION: u16 = 48;
+    pub const COARSE_TUNE: u16 = 51;
+    pub const FINE_TUNE: u16 = 52;
     pub const SAMPLE_ID: u16 = 53;
     pub const SAMPLE_MODES: u16 = 54;
+    pub const EXCLUSIVE_CLASS: u16 = 57;
 }
 
 pub struct Sample {
@@ -24,6 +28,9 @@ pub struct Sample {
     pub data: Vec<i16>,
     pub rate: u32,
     pub root: u8,
+    /// Loop start and end (exclusive), in frames from the sample's start.
+    /// Takes effect with the `SAMPLE_MODES` generator set to 1.
+    pub loop_points: Option<(u32, u32)>,
 }
 
 pub struct Zone {
@@ -109,7 +116,8 @@ pub fn build(
     let mut shdr = Vec::new();
     for (s, &(start, end)) in samples.iter().zip(&spans) {
         shdr.extend(zstr(&s.name, 20));
-        for v in [start, end, start, end, s.rate] {
+        let (ls, le) = s.loop_points.map_or((start, end), |(a, b)| (start + a, start + b));
+        for v in [start, end, ls, le, s.rate] {
             shdr.extend(v.to_le_bytes());
         }
         shdr.extend([s.root, 0]);
@@ -194,7 +202,8 @@ mod tests {
     fn minimal_font_loads_in_rustysynth() {
         let data: Vec<i16> =
             (0..4000).map(|i| ((i as f32 * 0.05).sin() * 12000.0) as i16).collect();
-        let samples = [Sample { name: "sine".into(), data, rate: 32000, root: 69 }];
+        let samples =
+            [Sample { name: "sine".into(), data, rate: 32000, root: 69, loop_points: None }];
         let zones = [Zone { keys: (0, 127), velocities: (0, 127), sample: 0, generators: vec![] }];
         let bytes = build("Test", &samples, &zones, &[]);
         let sf = rustysynth::SoundFont::new(&mut std::io::Cursor::new(&bytes)).expect("parses");

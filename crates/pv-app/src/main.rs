@@ -323,6 +323,9 @@ impl State {
         // Restoring is not an edit to undo.
         self.session.commit();
         self.transport.set_volume(st.volume);
+        if let Some((r, _)) = pv_audio::master::Room::ALL.get(st.room as usize) {
+            self.transport.set_room(*r);
+        }
         if st.low_latency {
             self.transport.set_low_latency(true, &self.session.score);
         }
@@ -368,6 +371,10 @@ impl State {
             devices: self.live.wanted().to_vec(),
             play_along: self.live.play_along,
             every_track_on_piano: self.transport.options().force_piano,
+            room: pv_audio::master::Room::ALL
+                .iter()
+                .position(|r| r.0 == self.transport.room())
+                .unwrap_or(2) as u8,
             export: self.ui.export.prefs(),
             recent: self.recent.clone(),
         }

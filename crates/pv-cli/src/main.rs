@@ -65,6 +65,9 @@ enum Command {
         all_instruments: bool,
         #[arg(long, default_value_t = 48_000)]
         sample_rate: u32,
+        /// The room around the piano.
+        #[arg(long, value_enum, default_value_t = RoomArg::Hall)]
+        room: RoomArg,
     },
     /// Show what's in a MIDI file.
     Inspect {
@@ -135,6 +138,32 @@ struct RenderOpts {
     /// Path to ffmpeg, if it isn't on PATH.
     #[arg(long)]
     ffmpeg: Option<PathBuf>,
+    /// The room around the piano.
+    #[arg(long, value_enum, default_value_t = RoomArg::Hall)]
+    room: RoomArg,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RoomArg {
+    /// The piano alone
+    Dry,
+    /// A recital room: short and close
+    Studio,
+    /// A concert hall from a good seat
+    Hall,
+    /// A large reverberant space
+    Cathedral,
+}
+
+impl From<RoomArg> for pv_audio::Room {
+    fn from(r: RoomArg) -> Self {
+        match r {
+            RoomArg::Dry => Self::Dry,
+            RoomArg::Studio => Self::Studio,
+            RoomArg::Hall => Self::Hall,
+            RoomArg::Cathedral => Self::Cathedral,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -217,7 +246,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Inspect { midi, notes: false } => inspect(&midi),
-        Command::Audio { midi, output, soundfont, all_instruments, sample_rate } => {
+        Command::Audio { midi, output, soundfont, all_instruments, sample_rate, room } => {
             let score = load_score(&midi)?;
             let font = match &soundfont {
                 Some(p) => pv_audio::load_font(p)?,
@@ -229,6 +258,7 @@ fn run(cli: Cli) -> Result<()> {
                     force_piano: !all_instruments,
                     skip_percussion: !pv_audio::has_drums(&font),
                 },
+                room: room.into(),
                 ..Default::default()
             };
             let t = std::time::Instant::now();
@@ -334,6 +364,7 @@ fn render(gpu: &Gpu, midi: &str, out: &Path, opts: &RenderOpts) -> Result<()> {
             skip_percussion: !pv_audio::has_drums(&font),
         },
         volume: 1.0,
+        room: opts.room.into(),
         score: score.clone(),
         design,
         bundle_dir,

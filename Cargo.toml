@@ -36,6 +36,8 @@ serde = { version = "1", features = ["derive"] }
 # Already built for PNG decoding; .pvd bundles reuse them.
 miniz_oxide = "0.8"
 crc32fast = "1"
+# Decodes the built-in grand's Vorbis samples.
+lewton = "0.10"
 thiserror = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "display"] }
 wgpu = { version = "30", default-features = false, features = ["vulkan", "metal", "dx12", "wgsl", "std"] }

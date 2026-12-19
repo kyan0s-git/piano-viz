@@ -93,6 +93,8 @@ pub struct Job {
     pub track_order: Vec<usize>,
     pub sequence: SequenceOptions,
     pub volume: f32,
+    /// The room around the piano, as in the preview.
+    pub room: pv_audio::Room,
     pub settings: Settings,
 }
 
@@ -194,6 +196,7 @@ pub fn export(
             sequence: job.sequence,
             muted: TrackMask::from_muted(&job.track_muted),
             volume: job.volume,
+            room: job.room,
         };
         let path = if s.preset == Preset::PngSequence {
             std::fs::create_dir_all(&s.output).map_err(|e| io(&s.output, e))?;

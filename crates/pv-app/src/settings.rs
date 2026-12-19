@@ -29,6 +29,8 @@ pub struct Settings {
     pub devices: Vec<String>,
     pub play_along: bool,
     pub every_track_on_piano: bool,
+    /// The room around the piano: an index into `Room::ALL`.
+    pub room: u8,
     pub export: ExportPrefs,
     pub recent: Vec<PathBuf>,
 }
@@ -61,6 +63,7 @@ impl Default for Settings {
             devices: Vec::new(),
             play_along: false,
             every_track_on_piano: true,
+            room: 2,
             export: ExportPrefs::default(),
             recent: Vec::new(),
         }

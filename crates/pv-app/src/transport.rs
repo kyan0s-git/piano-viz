@@ -25,6 +25,7 @@ pub struct Transport {
     /// Start playing as soon as audio is ready (first run).
     autoplay: bool,
     low_latency: bool,
+    room: pv_audio::Room,
     /// Counts audio engines started, so live input can follow a reopened device.
     generation: u32,
 }
@@ -48,6 +49,7 @@ impl Transport {
             audio_status: "preparing piano…".into(),
             autoplay: false,
             low_latency: false,
+            room: pv_audio::Room::default(),
             generation: 0,
         }
     }
@@ -83,7 +85,7 @@ impl Transport {
             }
             return;
         }
-        match Engine::start(font, self.low_latency.then_some(256)) {
+        match Engine::start(font, self.low_latency.then_some(256), self.room) {
             Ok(mut e) => {
                 self.options.skip_percussion = !pv_audio::has_drums(self.font.as_ref().unwrap());
                 e.set_score(score, self.options);
@@ -265,6 +267,17 @@ impl Transport {
             self.engine = None;
             self.use_font(font, score);
             self.seek(pos);
+        }
+    }
+
+    pub fn room(&self) -> pv_audio::Room {
+        self.room
+    }
+
+    pub fn set_room(&mut self, room: pv_audio::Room) {
+        self.room = room;
+        if let Some((e, _)) = &mut self.engine {
+            e.set_room(room);
         }
     }
 
