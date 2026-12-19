@@ -107,6 +107,40 @@ fn sustain_pedal_extends_to_release() {
 }
 
 #[test]
+fn a_pedalled_note_fades_like_a_grand_string_not_as_long_as_the_pedal() {
+    // C6 under a pedal held for ten seconds: a real string is silent long
+    // before, and so is its tail.
+    let t = vec![
+        (0, controller(0, 64, 127)),
+        (0, note_on(0, 84, 90)),
+        (Q, note_off(0, 84)),
+        (20 * Q, controller(0, 64, 0)),
+    ];
+    let s = parse(&smf(1, TPQN, &[t], Ending::EndOfTrack));
+    let n = s.notes.as_slice()[0];
+    assert!(close(n.duration + n.sustain, pv_core::ring_seconds(84)), "{n:?}");
+}
+
+#[test]
+fn sostenuto_sustains_only_keys_held_when_it_went_down() {
+    // Absolute ticks: C3 held, sostenuto down, C3 released, C5 struck and
+    // released, sostenuto up.
+    let t = vec![
+        (0, note_on(0, 48, 90)),
+        (Q / 2, controller(0, 66, 127)),
+        (Q, note_off(0, 48)),
+        (Q, note_on(0, 72, 90)),
+        (3 * Q / 2, note_off(0, 72)),
+        (2 * Q, controller(0, 66, 0)),
+    ];
+    let s = parse(&smf(1, TPQN, &[t], Ending::EndOfTrack));
+    let low = s.notes.as_slice().iter().find(|n| n.pitch == 48).unwrap();
+    let high = s.notes.as_slice().iter().find(|n| n.pitch == 72).unwrap();
+    assert!(close(low.sustain, 0.5), "held at the press: rings to the release {low:?}");
+    assert_eq!(high.sustain, 0.0, "struck after: not held {high:?}");
+}
+
+#[test]
 fn sustain_is_cut_by_the_next_strike_of_the_same_key() {
     let t = vec![
         (0, controller(0, 64, 127)),

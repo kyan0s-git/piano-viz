@@ -100,6 +100,7 @@ impl Sequence {
             });
         }
         events.sort_by_key(|e| (e.sample, e.kind.rank()));
+        let events = concert_pedals(events);
         let end = events.last().map_or(0, |e| e.sample);
         Self { events, sample_rate, end }
     }
@@ -128,6 +129,78 @@ impl Sequence {
         }
         c
     }
+}
+
+const SOSTENUTO: u8 = 66;
+const UNA_CORDA: u8 = 67;
+/// The soft pedal shifts the hammers so each strikes fewer strings, with a
+/// less worn part of its felt: a little quieter, a little darker. Scaling
+/// the velocity does both, since softer layers are darker.
+const UNA_CORDA_VELOCITY: f32 = 0.78;
+
+/// The two pedals a concert grand has that the synth doesn't: una corda
+/// (CC 67) and sostenuto (CC 66, which sustains only the keys held when it
+/// went down). Both are applied here, once, to the event list.
+fn concert_pedals(events: Vec<Event>) -> Vec<Event> {
+    let uses = |n: u8| {
+        events.iter().any(|e| matches!(e.kind, EventKind::Controller { number, .. } if number == n))
+    };
+    if !uses(SOSTENUTO) && !uses(UNA_CORDA) {
+        return events;
+    }
+    let mut out = Vec::with_capacity(events.len());
+    let mut soft = [false; 16];
+    let mut sost = [false; 16];
+    // Per channel and key: physically held, captured by the sostenuto,
+    // and a release waiting for the sostenuto to lift.
+    let mut held = [[false; 128]; 16];
+    let mut captured = [[false; 128]; 16];
+    let mut deferred = [[false; 128]; 16];
+    for mut e in events {
+        match &mut e.kind {
+            EventKind::Controller { channel, number, value } => {
+                let ch = *channel as usize & 15;
+                if *number == UNA_CORDA {
+                    soft[ch] = *value >= 64;
+                } else if *number == SOSTENUTO {
+                    let down = *value >= 64;
+                    if down && !sost[ch] {
+                        captured[ch] = held[ch];
+                    } else if !down && sost[ch] {
+                        for k in 0..128 {
+                            if deferred[ch][k] && !held[ch][k] {
+                                out.push(Event {
+                                    sample: e.sample,
+                                    kind: EventKind::NoteOff { channel: ch as u8, key: k as u8 },
+                                });
+                            }
+                        }
+                        captured[ch] = [false; 128];
+                        deferred[ch] = [false; 128];
+                    }
+                    sost[ch] = down;
+                }
+            }
+            EventKind::NoteOn { channel, key, velocity, .. } => {
+                let ch = *channel as usize & 15;
+                held[ch][*key as usize & 127] = true;
+                if soft[ch] {
+                    *velocity = ((*velocity as f32 * UNA_CORDA_VELOCITY).round() as u8).max(1);
+                }
+            }
+            EventKind::NoteOff { channel, key } => {
+                let (ch, k) = (*channel as usize & 15, *key as usize & 127);
+                held[ch][k] = false;
+                if sost[ch] && captured[ch][k] {
+                    deferred[ch][k] = true;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(e);
+    }
+    out
 }
 
 /// Controllers 0-119 are state; 120+ are channel-mode commands (all notes
@@ -283,5 +356,80 @@ impl Player {
                 synth.process_midi_message(channel as i32, 0xE0, v & 127, v >> 7)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on(sample: u64, key: u8, velocity: u8) -> Event {
+        Event { sample, kind: EventKind::NoteOn { channel: 0, key, velocity, track: 0 } }
+    }
+    fn off(sample: u64, key: u8) -> Event {
+        Event { sample, kind: EventKind::NoteOff { channel: 0, key } }
+    }
+    fn cc(sample: u64, number: u8, value: u8) -> Event {
+        Event { sample, kind: EventKind::Controller { channel: 0, number, value } }
+    }
+    fn off_at(events: &[Event], key: u8) -> Vec<u64> {
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::NoteOff { key: k, .. } if k == key))
+            .map(|e| e.sample)
+            .collect()
+    }
+
+    #[test]
+    fn sostenuto_holds_only_the_keys_down_when_it_was_pressed() {
+        // C held, sostenuto down, C released, E played and released, pedal up.
+        let ev = concert_pedals(vec![
+            on(0, 60, 80),
+            cc(10, SOSTENUTO, 127),
+            off(20, 60),
+            on(30, 64, 80),
+            off(40, 64),
+            cc(100, SOSTENUTO, 0),
+        ]);
+        assert_eq!(off_at(&ev, 60), vec![100], "the captured C rings until the pedal lifts");
+        assert_eq!(off_at(&ev, 64), vec![40], "E, struck after, is not sustained");
+    }
+
+    #[test]
+    fn a_captured_key_still_held_at_release_keeps_its_own_note_off() {
+        let ev = concert_pedals(vec![
+            on(0, 60, 80),
+            cc(10, SOSTENUTO, 127),
+            off(20, 60),
+            on(25, 60, 80),
+            cc(50, SOSTENUTO, 0),
+            off(90, 60),
+        ]);
+        assert_eq!(off_at(&ev, 60), vec![90]);
+    }
+
+    #[test]
+    fn una_corda_softens_notes_struck_while_down() {
+        let ev = concert_pedals(vec![
+            on(0, 60, 100),
+            cc(5, UNA_CORDA, 127),
+            on(10, 62, 100),
+            cc(15, UNA_CORDA, 0),
+            on(20, 64, 100),
+        ]);
+        let vels: Vec<u8> = ev
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::NoteOn { velocity, .. } => Some(velocity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vels, vec![100, 78, 100]);
+    }
+
+    #[test]
+    fn files_without_these_pedals_pass_through_unchanged() {
+        let ev = vec![on(0, 60, 80), cc(5, 64, 127), off(10, 60), cc(20, 64, 0)];
+        assert_eq!(concert_pedals(ev.clone()), ev);
     }
 }
