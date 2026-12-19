@@ -5,9 +5,12 @@
 
 pub mod hands;
 mod note;
+pub mod pedal;
+pub mod perform;
 mod score;
 mod tempo;
 mod time;
+pub mod transform;
 
 pub mod gm;
 

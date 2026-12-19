@@ -81,7 +81,7 @@ pub struct State {
     last_saved: Instant,
     recent: Vec<PathBuf>,
     /// A MIDI file being parsed off the UI thread: big files take seconds.
-    loading: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Score, pv_midi::MidiError>>)>,
+    loading: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Loaded, pv_midi::MidiError>>)>,
 }
 
 impl ApplicationHandler for App {
@@ -266,8 +266,16 @@ impl State {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let p = path.to_path_buf();
                 let wake = self.window.clone();
+                let (mode, strength) = (self.session.performance, self.session.expression);
                 std::thread::spawn(move || {
-                    let _ = tx.send(pv_midi::load(&p));
+                    // Performance processing too: on a big file it takes a
+                    // moment, which the UI shouldn't spend frozen.
+                    let r = pv_midi::load(&p).map(|score| {
+                        let (performed, report) =
+                            pv_core::perform::perform(score.clone(), mode, strength);
+                        Loaded { original: score, performed, report }
+                    });
+                    let _ = tx.send(r);
                     wake.request_redraw();
                 });
                 let name =
@@ -332,6 +340,7 @@ impl State {
         let mut opts = self.transport.options();
         opts.force_piano = st.every_track_on_piano;
         self.transport.set_options(opts, &self.session.score);
+        self.session.set_performance(settings::mode_from(&st.performance), st.expression);
         self.ui.panels = st.panels;
         if !st.panels {
             self.session.info("Panels are hidden. Press \\ to show them".into());
@@ -371,6 +380,8 @@ impl State {
             devices: self.live.wanted().to_vec(),
             play_along: self.live.play_along,
             every_track_on_piano: self.transport.options().force_piano,
+            performance: settings::mode_name(self.session.performance).into(),
+            expression: self.session.expression,
             room: pv_audio::master::Room::ALL
                 .iter()
                 .position(|r| r.0 == self.transport.room())
@@ -411,14 +422,14 @@ impl State {
                 self.loading = None;
                 self.session.messages.retain(|m| !m.text.starts_with("Opening "));
                 match result {
-                    Ok(score) => {
+                    Ok(loaded) => {
                         let mut st = settings::Settings {
                             recent: std::mem::take(&mut self.recent),
                             ..Default::default()
                         };
                         st.opened(&path);
                         self.recent = st.recent;
-                        self.load_score(score, &path);
+                        self.load_score(loaded, &path);
                     }
                     Err(e) => self.session.error(e.to_string()),
                 }
@@ -428,11 +439,12 @@ impl State {
         }
     }
 
-    fn load_score(&mut self, score: Score, path: &Path) {
-        let name = score.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+    fn load_score(&mut self, loaded: Loaded, path: &Path) {
+        let Loaded { original, performed, report } = loaded;
+        let name = original.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
             path.file_stem().map_or("Untitled".into(), |s| s.to_string_lossy().into_owned())
         });
-        self.session.set_score(score, &name);
+        self.session.set_score(original, performed, &report, &name);
         self.preview.renderer.set_score(&self.gpu, self.session.score.clone());
         if let Some(note) = self.preview.renderer.density_note() {
             self.session.info(note);
@@ -788,7 +800,9 @@ impl State {
                 } else if let Some(score) = self.live.rec.stop_recording() {
                     let n = score.notes.len();
                     self.set_live(false);
-                    self.load_score(score, Path::new("Live recording.mid"));
+                    let (mode, k) = (self.session.performance, self.session.expression);
+                    let loaded = Loaded::new(score, mode, k);
+                    self.load_score(loaded, Path::new("Live recording.mid"));
                     self.session.info(format!("Recorded {n} notes — scrub it, restyle it, export it, or save it from the File menu"));
                 } else {
                     self.session.info("Nothing recorded".into());
@@ -813,6 +827,19 @@ impl State {
 
     /// Push Design and track changes to the renderer and the audio.
     fn apply_changes(&mut self) {
+        if self.session.score_dirty {
+            // Same piece in a new key, tempo or performance: keep the place.
+            self.session.score_dirty = false;
+            let at = self.transport.now() * self.session.remap;
+            let playing = self.transport.is_playing();
+            self.preview.renderer.set_score(&self.gpu, self.session.score.clone());
+            self.transport.set_score(&self.session.score, &self.session.silenced());
+            self.transport.seek(at);
+            if playing {
+                self.transport.play();
+            }
+            self.session.remap = 1.0;
+        }
         let s = &mut self.session;
         if s.design_dirty {
             s.design_dirty = false;
@@ -898,4 +925,18 @@ fn window_icon() -> Option<winit::window::Icon> {
         pv_render::decode_image(include_bytes!("../../../packaging/icons/piano-viz-64.png"))
             .ok()?;
     winit::window::Icon::from_rgba(rgba, w, h).ok()
+}
+
+/// A piece as parsed and as performed, ready to load.
+struct Loaded {
+    original: Score,
+    performed: Score,
+    report: pv_core::perform::Report,
+}
+
+impl Loaded {
+    fn new(original: Score, mode: pv_core::perform::Mode, strength: f32) -> Self {
+        let (performed, report) = pv_core::perform::perform(original.clone(), mode, strength);
+        Self { original, performed, report }
+    }
 }

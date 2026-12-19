@@ -73,6 +73,58 @@ impl TempoMap {
         }
     }
 
+    /// The same music played `ratio` times as fast: every moment comes at
+    /// `1 / ratio` of its time, beats and bars included.
+    pub fn scaled(&self, ratio: f64) -> Self {
+        let r = ratio.max(1e-3);
+        let kind = match &self.kind {
+            Kind::Timecode { ticks_per_second } => {
+                Kind::Timecode { ticks_per_second: ticks_per_second * r }
+            }
+            Kind::Metrical { tpqn, segments } => Kind::Metrical {
+                tpqn: *tpqn,
+                segments: segments
+                    .iter()
+                    .map(|s| Segment {
+                        tick: s.tick,
+                        seconds: s.seconds / r,
+                        us_per_quarter: ((s.us_per_quarter as f64 / r).round() as u32).max(1),
+                    })
+                    .collect(),
+            },
+        };
+        let time_signatures = self
+            .time_signatures
+            .iter()
+            .map(|t| TimeSignature { seconds: t.seconds / r, ..*t })
+            .collect();
+        Self { kind, time_signatures }
+    }
+
+    /// Quarter notes elapsed at `seconds`: where a moment falls in the
+    /// music's own beat, across tempo changes. Timecode files count 120 BPM.
+    pub fn beats(&self, seconds: f64) -> f64 {
+        match &self.kind {
+            Kind::Timecode { .. } => seconds * 2.0,
+            Kind::Metrical { tpqn, segments } => {
+                let i = segments.partition_point(|s| s.seconds <= seconds).max(1) - 1;
+                let s = segments[i];
+                let ticks = s.tick as f64
+                    + (seconds - s.seconds) * 1_000_000.0 / s.us_per_quarter as f64 * *tpqn as f64;
+                ticks / *tpqn as f64
+            }
+        }
+    }
+
+    /// Quarter notes per bar at `seconds`, from the time signature (4 if none).
+    pub fn bar_beats(&self, seconds: f64) -> f64 {
+        self.time_signatures
+            .iter()
+            .rev()
+            .find(|s| s.seconds <= seconds + 1e-9)
+            .map_or(4.0, |s| s.numerator as f64 * 4.0 / s.denominator.max(1) as f64)
+    }
+
     /// Beats per minute in effect at `seconds`. Timecode files report 120.
     pub fn bpm_at(&self, seconds: f64) -> f64 {
         match &self.kind {

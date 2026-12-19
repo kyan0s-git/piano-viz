@@ -215,19 +215,6 @@ impl Transport {
         }
     }
 
-    pub fn set_speed(&mut self, speed: f64) {
-        let pos = self.now();
-        self.speed = speed.clamp(0.25, 2.0);
-        match &mut self.engine {
-            Some((e, _)) => e.set_speed(self.speed),
-            None => self.seek(pos),
-        }
-    }
-
-    pub fn speed(&self) -> f64 {
-        self.speed
-    }
-
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v;
         if let Some((e, _)) = &mut self.engine {

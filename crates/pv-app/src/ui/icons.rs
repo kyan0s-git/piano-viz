@@ -18,6 +18,7 @@ pub enum Icon {
     VolumeOff,
     Refresh,
     Plus,
+    Minus,
     Close,
     Search,
     Record,
@@ -126,6 +127,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(a);
             line(vec![g.p(21.0, 3.0), g.p(21.0, 8.0), g.p(16.0, 8.0)]);
         }
+        Icon::Minus => line(vec![g.p(5.0, 12.0), g.p(19.0, 12.0)]),
         Icon::Plus => {
             line(vec![g.p(12.0, 5.0), g.p(12.0, 19.0)]);
             line(vec![g.p(5.0, 12.0), g.p(19.0, 12.0)]);

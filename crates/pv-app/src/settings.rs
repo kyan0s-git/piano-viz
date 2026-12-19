@@ -31,6 +31,10 @@ pub struct Settings {
     pub every_track_on_piano: bool,
     /// The room around the piano: an index into `Room::ALL`.
     pub room: u8,
+    /// How files are played: "auto", "expressive", "clean" or "off".
+    pub performance: String,
+    /// Strength of expressive playing, 1.0 natural.
+    pub expression: f32,
     pub export: ExportPrefs,
     pub recent: Vec<PathBuf>,
 }
@@ -64,6 +68,8 @@ impl Default for Settings {
             play_along: false,
             every_track_on_piano: true,
             room: 2,
+            performance: "auto".into(),
+            expression: 1.0,
             export: ExportPrefs::default(),
             recent: Vec::new(),
         }
@@ -126,6 +132,7 @@ impl Settings {
     fn sanitized(mut self) -> Self {
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         self.volume = finite(self.volume, 1.0).clamp(0.0, 1.5);
+        self.expression = finite(self.expression, 1.0).clamp(0.0, 1.5);
         self.ui_scale = finite(self.ui_scale, 1.0).clamp(0.75, 2.0);
         self.picture_offset = finite(self.picture_offset, 0.0).clamp(-0.15, 0.15);
         self.recent.truncate(RECENT);
@@ -143,6 +150,27 @@ impl Settings {
         self.recent.retain(|r| *r != p);
         self.recent.insert(0, p);
         self.recent.truncate(RECENT);
+    }
+}
+
+/// Settings names for the performance modes.
+pub fn mode_name(m: pv_core::perform::Mode) -> &'static str {
+    use pv_core::perform::Mode::*;
+    match m {
+        Auto => "auto",
+        Expressive => "expressive",
+        Clean => "clean",
+        Off => "off",
+    }
+}
+
+pub fn mode_from(name: &str) -> pv_core::perform::Mode {
+    use pv_core::perform::Mode::*;
+    match name {
+        "expressive" => Expressive,
+        "clean" => Clean,
+        "off" => Off,
+        _ => Auto,
     }
 }
 

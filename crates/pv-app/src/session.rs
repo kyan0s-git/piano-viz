@@ -4,6 +4,8 @@
 
 use notify::Watcher;
 use pv_core::Score;
+use pv_core::perform::{Mode, Report, perform};
+use pv_core::transform;
 use pv_design::{Color, Design};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +27,23 @@ pub struct Message {
 }
 
 pub struct Session {
+    /// What's playing: the file, as performed, transposed and retimed.
     pub score: Arc<Score>,
+    /// The file as parsed, and after performance processing.
+    original: Arc<Score>,
+    performed: Arc<Score>,
+    pub performance: Mode,
+    /// Strength of expressive playing, 1.0 natural.
+    pub expression: f32,
+    /// Semitones up (or down).
+    pub transpose: i8,
+    /// Speed against the written tempo: 1.0 as written.
+    pub tempo: f64,
+    /// Set when `score` changed in place (key, tempo, performance): the
+    /// renderer and the audio take the new one, and the playhead should
+    /// move to the same point in the music, at `remap` times its old time.
+    pub score_dirty: bool,
+    pub remap: f64,
     pub score_name: String,
     pub design: Design,
     pub design_source: DesignSource,
@@ -59,6 +77,14 @@ impl Session {
         let design = pv_design::builtin("ember-classic");
         let mut s = Self {
             score: Arc::new(Score::default()),
+            original: Arc::new(Score::default()),
+            performed: Arc::new(Score::default()),
+            performance: Mode::Auto,
+            expression: 1.0,
+            transpose: 0,
+            tempo: 1.0,
+            score_dirty: false,
+            remap: 1.0,
             score_name: String::new(),
             design: design.clone(),
             design_source: DesignSource::Builtin("ember-classic"),
@@ -81,14 +107,24 @@ impl Session {
             watcher: None,
             reload_at: None,
         };
-        s.set_score(score, name);
+        let (performed, report) = perform(score.clone(), Mode::Auto, 1.0);
+        s.set_score(score, performed, &report, name);
         s
     }
 
-    pub fn set_score(&mut self, score: Score, name: &str) {
-        for w in &score.warnings {
+    /// A newly loaded piece: as parsed, and as `perform` played it.
+    pub fn set_score(&mut self, original: Score, performed: Score, report: &Report, name: &str) {
+        for w in &original.warnings {
             self.info(w.clone());
         }
+        if let Some(r) = report.summary() {
+            self.info(r);
+        }
+        self.original = Arc::new(original);
+        self.performed = Arc::new(performed);
+        self.transpose = 0;
+        self.tempo = 1.0;
+        let score = self.derive();
         let n = score.tracks.len();
         self.visible = vec![true; n];
         self.muted = vec![false; n];
@@ -103,6 +139,69 @@ impl Session {
         self.score_name = name.to_owned();
         self.tracks_dirty = true;
         self.design_dirty = true;
+    }
+
+    /// The performed piece in the chosen key and tempo.
+    fn derive(&self) -> Score {
+        let mut s = (*self.performed).clone();
+        transform::transpose(&mut s, self.transpose);
+        transform::retime(&mut s, self.tempo);
+        s
+    }
+
+    /// Re-derive after a change of key, tempo or performance, keeping track
+    /// settings and the place in the music.
+    fn rederive(&mut self, old_tempo: f64) {
+        let s = self.derive();
+        self.remap = old_tempo / self.tempo;
+        if let Some((a, b)) = &mut self.loop_range {
+            *a *= self.remap;
+            *b *= self.remap;
+        }
+        self.bars = s.tempo.bars(s.duration);
+        self.density = density(&s, 800);
+        self.score = Arc::new(s);
+        self.score_dirty = true;
+        self.tracks_dirty = true;
+    }
+
+    pub fn set_transpose(&mut self, semitones: i8) {
+        let k = semitones.clamp(-24, 24);
+        if k != self.transpose {
+            self.transpose = k;
+            self.rederive(self.tempo);
+        }
+    }
+
+    /// Tempo as a ratio of the written one, 0.25x to 4x.
+    pub fn set_tempo(&mut self, ratio: f64) {
+        let r = ratio.clamp(0.25, 4.0);
+        if (r - self.tempo).abs() > 1e-6 {
+            let old = self.tempo;
+            self.tempo = r;
+            self.rederive(old);
+        }
+    }
+
+    /// The piece's opening tempo as written, in BPM.
+    pub fn written_bpm(&self) -> f64 {
+        self.original
+            .tempo
+            .bpm_at(self.original.notes.as_slice().first().map_or(0.0, |n| n.start as f64))
+    }
+
+    pub fn set_performance(&mut self, mode: Mode, expression: f32) {
+        if mode == self.performance && (expression - self.expression).abs() < 1e-4 {
+            return;
+        }
+        self.performance = mode;
+        self.expression = expression;
+        let (performed, report) = perform((*self.original).clone(), mode, expression);
+        if let Some(r) = report.summary() {
+            self.info(r);
+        }
+        self.performed = Arc::new(performed);
+        self.rederive(self.tempo);
     }
 
     /// Visibility after solo is applied.

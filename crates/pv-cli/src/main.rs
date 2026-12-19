@@ -15,7 +15,53 @@ use std::sync::Arc;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    #[command(flatten)]
+    play: PlayOpts,
 }
+
+/// How the file is played. Applies to every command.
+#[derive(Args, Clone)]
+struct PlayOpts {
+    /// How to play the file: like a pianist (expressive only if the file
+    /// is mechanical), always expressive, cleaned as written, or exactly
+    /// as the file says.
+    #[arg(long, global = true, value_enum, default_value_t = Playing::Pianist)]
+    playing: Playing,
+    /// Strength of the expressive playing, 0-2.
+    #[arg(long, global = true, default_value_t = 1.0)]
+    expression: f32,
+    /// Shift every note by this many semitones (-24 to 24).
+    #[arg(long, global = true, default_value_t = 0, allow_hyphen_values = true)]
+    transpose: i8,
+    /// Tempo in percent of the written tempo (25-400). Pitch is unchanged.
+    #[arg(long, global = true, default_value_t = 100.0)]
+    tempo: f64,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Playing {
+    /// Clean every file; play mechanical ones expressively
+    Pianist,
+    /// Clean, and always add expression
+    Expressive,
+    /// Remove mistakes only
+    Clean,
+    /// Exactly the file
+    Exact,
+}
+
+impl From<Playing> for pv_core::perform::Mode {
+    fn from(p: Playing) -> Self {
+        match p {
+            Playing::Pianist => Self::Auto,
+            Playing::Expressive => Self::Expressive,
+            Playing::Clean => Self::Clean,
+            Playing::Exact => Self::Off,
+        }
+    }
+}
+
+static PLAY: std::sync::OnceLock<PlayOpts> = std::sync::OnceLock::new();
 
 #[derive(Subcommand)]
 enum Command {
@@ -217,6 +263,7 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let _ = PLAY.set(cli.play);
     match cli.command {
         Command::Render { midi, output, opts } => {
             let gpu = gpu()?;
@@ -304,6 +351,20 @@ fn load_score(midi: &str) -> Result<Score> {
     for w in &score.warnings {
         eprintln!("note: {w}");
     }
+    let Some(play) = PLAY.get() else { return Ok(score) };
+    if !(-24..=24).contains(&play.transpose) {
+        bail!("--transpose must be between -24 and 24");
+    }
+    if !(25.0..=400.0).contains(&play.tempo) {
+        bail!("--tempo must be between 25 and 400 percent");
+    }
+    let (mut score, report) =
+        pv_core::perform::perform(score, play.playing.into(), play.expression.clamp(0.0, 2.0));
+    if let Some(s) = report.summary() {
+        eprintln!("playing: {s}");
+    }
+    pv_core::transform::transpose(&mut score, play.transpose);
+    pv_core::transform::retime(&mut score, play.tempo / 100.0);
     Ok(score)
 }
 

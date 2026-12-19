@@ -532,24 +532,9 @@ fn transport_bar(ui: &mut Ui, cx: &mut Cx) {
             }
         }
         ui.add_space(4.0);
-        let mut speed = cx.transport.speed();
-        egui::ComboBox::from_id_salt("speed")
-            .width(64.0)
-            .selected_text(RichText::new(format!("{speed}×")).font(mono(12.5)))
-            .show_ui(ui, |ui| {
-                for s in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
-                    ui.selectable_value(
-                        &mut speed,
-                        s,
-                        RichText::new(format!("{s}×")).font(mono(12.5)),
-                    );
-                }
-            })
-            .response
-            .on_hover_text("Playback speed");
-        if speed != cx.transport.speed() {
-            cx.transport.set_speed(speed);
-        }
+        tempo_control(ui, cx);
+        ui.add_space(12.0);
+        key_control(ui, cx);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut vol = cx.transport.volume();
             ui.spacing_mut().slider_width = 96.0;
@@ -586,6 +571,107 @@ fn transport_bar(ui: &mut Ui, cx: &mut Cx) {
     });
     ui.add_space(8.0);
     timeline(ui, cx, end);
+}
+
+/// Tempo as a percentage of the written one; precise values in a popup:
+/// any percentage, or a target BPM.
+fn tempo_control(ui: &mut Ui, cx: &mut Cx) {
+    let s = &mut *cx.session;
+    let pct = (s.tempo * 100.0).round() as i32;
+    let r = ui
+        .add(
+            egui::Button::new(RichText::new(format!("{pct}%")).font(mono(12.5)))
+                .min_size(vec2(64.0, ROW)),
+        )
+        .on_hover_text("Tempo, against the written one. Pitch stays put; exports follow");
+    egui::Popup::from_toggle_button_response(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(260.0);
+            let written = s.written_bpm();
+            let mut pct = s.tempo * 100.0;
+            ui.label(RichText::new("Tempo").font(medium(13.5)));
+            ui.add_space(4.0);
+            ui.spacing_mut().slider_width = 236.0;
+            let slider = egui::Slider::new(&mut pct, 25.0..=200.0)
+                .logarithmic(true)
+                .show_value(false)
+                .step_by(1.0);
+            if ui.add(slider).changed() {
+                s.set_tempo(pct / 100.0);
+            }
+            ui.horizontal(|ui| {
+                let mut p = s.tempo * 100.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut p)
+                            .range(25.0..=400.0)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" %"),
+                    )
+                    .changed()
+                {
+                    s.set_tempo(p / 100.0);
+                }
+                ui.label(RichText::new("or").color(MUTED));
+                let mut bpm = written * s.tempo;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut bpm)
+                            .range(written * 0.25..=written * 4.0)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" BPM"),
+                    )
+                    .on_hover_text(format!("Written at {written:.0} BPM"))
+                    .changed()
+                {
+                    s.set_tempo(bpm / written.max(1.0));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for p in [50, 75, 90, 100, 110, 125, 150] {
+                    let on = (s.tempo * 100.0 - p as f64).abs() < 0.05;
+                    if ui
+                        .selectable_label(on, RichText::new(format!("{p}")).font(mono(12.0)))
+                        .clicked()
+                    {
+                        s.set_tempo(p as f64 / 100.0);
+                    }
+                }
+            });
+        });
+}
+
+/// Transpose in semitones, from an octave and a half down to up.
+fn key_control(ui: &mut Ui, cx: &mut Cx) {
+    let s = &mut *cx.session;
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if icons::sized(ui, Icon::Minus, false, "A semitone lower", 24.0).clicked() {
+        s.set_transpose(s.transpose - 1);
+    }
+    let text = match s.transpose {
+        0 => "Key".to_owned(),
+        k => format!("Key {k:+}"),
+    };
+    // Fixed width, so the + button stays put under the pointer.
+    let r = ui.add_sized(
+        vec2(52.0, 24.0),
+        egui::Label::new(RichText::new(text).font(mono(12.5)).color(if s.transpose == 0 {
+            TEXT_2
+        } else {
+            TEXT
+        }))
+        .sense(Sense::click()),
+    );
+    if r.on_hover_text("Transpose, in semitones. Click to reset").clicked() {
+        s.set_transpose(0);
+    }
+    if icons::sized(ui, Icon::Plus, false, "A semitone higher", 24.0).clicked() {
+        s.set_transpose(s.transpose + 1);
+    }
 }
 
 /// The piece's shape: note density as a mirrored silhouette, lit up to the
@@ -1096,8 +1182,15 @@ fn design_picker(ui: &mut Ui, cx: &mut Cx) {
     }
 }
 
+/// Width for a combo box filling the rest of a row. The box draws its
+/// arrow and padding outside the width it is given, so asking for all of
+/// the available width makes the panel grow a little every frame.
+fn fill(ui: &Ui) -> f32 {
+    (ui.available_width() - 2.0 * ui.spacing().button_padding.x - ui.spacing().icon_width - 4.0)
+        .max(80.0)
+}
+
 fn sound(ui: &mut Ui, cx: &mut Cx) {
-    let s = &mut *cx.session;
     section_label(ui, "Sound");
     let font = match cx.transport.font().map(pv_audio::is_builtin) {
         Some(None) => "SoundFont",
@@ -1126,12 +1219,55 @@ fn sound(ui: &mut Ui, cx: &mut Cx) {
         cx.actions.push(Action::OpenSoundFont);
     }
     ui.horizontal(|ui| {
+        ui.label(RichText::new("Playing").color(TEXT_2)).on_hover_text(
+            "How the file is played. Recordings of a pianist play as recorded; notation files, with every note on the grid at one loudness, can be played with a pianist's touch",
+        );
+        use pv_core::perform::Mode;
+        let modes = [
+            (Mode::Auto, "Like a pianist", "Notation files get voicing, phrasing, timing and pedal; recordings play as recorded. Mistakes are cleaned either way"),
+            (Mode::Expressive, "Always expressive", "Add expression even to recordings"),
+            (Mode::Clean, "As written, cleaned", "Only fix doubled, grazed and stuck notes"),
+            (Mode::Off, "Exactly the file", "Nothing changed"),
+        ];
+        let cur = cx.session.performance;
+        let name = modes.iter().find(|m| m.0 == cur).map_or("", |m| m.1);
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("perform").width(fill(ui)).selected_text(name).show_ui(ui, |ui| {
+            for (m, n, h) in modes {
+                if ui.selectable_label(m == cur, n).on_hover_text(h).clicked() {
+                    pick = Some(m);
+                }
+            }
+        });
+        if let Some(m) = pick {
+            let k = cx.session.expression;
+            cx.session.set_performance(m, k);
+        }
+    });
+    if matches!(
+        cx.session.performance,
+        pv_core::perform::Mode::Auto | pv_core::perform::Mode::Expressive
+    ) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Expression").color(TEXT_2))
+                .on_hover_text("How much: 100% is natural, more is more romantic");
+            let mut k = cx.session.expression * 100.0;
+            ui.spacing_mut().slider_width = (ui.available_width() - 88.0).max(60.0);
+            let r = ui.add(egui::Slider::new(&mut k, 0.0..=150.0).step_by(5.0).suffix("%"));
+            // Re-perform when the drag ends, not on every step of it.
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                let m = cx.session.performance;
+                cx.session.set_performance(m, k / 100.0);
+            }
+        });
+    }
+    ui.horizontal(|ui| {
         ui.label(RichText::new("Room").color(TEXT_2))
             .on_hover_text("The space around the piano. Exports use the same");
         let room = cx.transport.room();
         let name = pv_audio::master::Room::ALL.iter().find(|r| r.0 == room).map_or("", |r| r.1);
         egui::ComboBox::from_id_salt("room")
-            .width(ui.available_width())
+            .width(fill(ui))
             .selected_text(name)
             .show_ui(ui, |ui| {
                 for (r, n) in pv_audio::master::Room::ALL {
@@ -1146,7 +1282,7 @@ fn sound(ui: &mut Ui, cx: &mut Cx) {
         .on_hover_text("Ignore the instruments named in the file")
         .changed()
     {
-        cx.transport.set_options(opts, &s.score);
+        cx.transport.set_options(opts, &cx.session.score);
     }
 }
 
