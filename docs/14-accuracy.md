@@ -73,6 +73,11 @@ What the numbers say:
 
 ### What calibration changed
 
+These measurements were made with the synthesized piano that was the
+built-in sound at the time; it is now the fallback when the sampled grand
+(see [Audio](06-audio.md)) isn't installed. The grand has not yet been
+put through the same spectral comparison.
+
 The generated piano started out 6 dB off in tonal balance: too much low
 bass, a hollow midrange, and too bright above 4 kHz. The built-in piano
 now runs through three fixed filters (a low shelf at 53 Hz, −7.7 dB; a
@@ -89,9 +94,35 @@ as its author voiced it.
   release and twice the reverb send changed the quietest frames by under
   half a decibel, so the gap is the room, not the piano. Adding noise to
   match would make every export worse.
-- **Room size.** The reverb is the synthesizer's fixed room. The halls in
-  MAESTRO are larger; long sustained passages decay a little faster in
-  ours.
+- **Room size.** At the time this was the synthesizer's fixed reverb,
+  smaller than the halls in MAESTRO. The master chain now has its own
+  hall (about 2 s, selectable), which was tuned by ear, not measured
+  against these recordings.
+
+## Playing notation like a pianist
+
+`pv-core/src/perform.rs` plays files typed in from the score (one
+loudness, every note on the grid) with a pianist's expression. It was
+tuned on 6 MAESTRO performances and 24 Mutopia notation files, then
+checked on 40 MAESTRO performances it had never seen
+(`cargo run --release -p pv-midi --example perform_eval`):
+
+| | Tuning set | Held out |
+|---|---|---|
+| Notation vs. performance told apart | 30 of 30 | 40 of 40 |
+| Dynamics: correlation with the pianist's, from a flattened copy | +0.23 | +0.25 |
+| Pedal down when the pianist's was | 75% | 65% |
+
+To measure dynamics, each performance was flattened to one velocity and
+put back through the processing; the correlation is between the velocities
+it restored and the pianist's. Zero would be no better than flat. The
+largest single cue is voicing: pianists in the held-out set played the
+melody 3.8 velocity steps above the notes around it and the bass 4.8
+below, and the processing does the same. Most of what remains is
+interpretation a rule can't know: which phrase is the climax, where to
+linger.
+
+Performances (40 of 40) are left as played; only mistakes are cleaned.
 
 ## Hands
 

@@ -12,32 +12,58 @@ shipping a permissively-licensed static binary. `oxisynth` is the other pure-
 Rust option; `rustysynth` has broader adoption and fewer dependencies, which
 fits the "small" principle better.
 
-### The built-in piano
+### The built-in piano: a sampled concert grand
 
-**`rustysynth` reads SF2 only — not SF3**, so a compressed bundled font
-wasn't available. Rather than ship an 8 MB SF2, the built-in piano is
-*synthesized at startup* (`pv-audio/src/piano.rs`) and packed into an
-in-memory SF2 that the same synthesizer plays. That puts zero bytes of audio
-in the binary and leaves no licensing question.
+The default sound is the Salamander Grand Piano V3 (a Yamaha C5 recorded by
+Alexander Holm, CC-BY 3.0), packed by `tools/build_grand.py` into
+`assets/grand.pvgrand`: 30 sampled notes, a minor third apart, at 6
+velocity layers, stereo, Vorbis-compressed to 10 MB. On start
+`pv-audio/src/grand.rs` decodes it in parallel (about a second on four
+cores, off the UI thread) into an in-memory SF2 the same synthesizer plays.
+`rustysynth` reads SF2 only, hence the small container of our own.
 
-The model is additive and physically motivated: stiff-string inharmonicity
-rising toward the treble, a hammer-position notch in the spectrum, two-stage
-("prompt" and "aftersound") decay with higher partials dying faster, up to
-three detuned unison strings whose beating is much of a piano's character, a
-filtered-noise hammer transient, and two velocity layers since rustysynth has
-no velocity-to-filter modulation. Samples sit every six semitones. Generation
-takes about 0.75 s on four cores and runs off the UI thread.
+What makes it sound like a grand rather than a sampler:
 
-It's a respectable default, not a concert grand. Loading any SF2 replaces it,
-and that's the real answer for quality: FluidR3_GM (MIT) and GeneralUser GS
-are good freely-licensed choices.
+- **Decay as recorded.** Each sample keeps its first seconds as recorded
+  (6 s in the bass down to 1.5 s at the top), then a short loop crossfaded
+  in, with the envelope continuing the decay rate measured at that point.
+  Held notes fade the way the real string did instead of sustaining.
+- **Dampers.** Releasing a key stops the string quickly but not instantly:
+  1.6 s in the bass, falling to 0.3 s in the treble. Keys from F#6 up have
+  no dampers on a real grand, and here they ring on to their natural decay.
+- **Tuning.** Every sample is measured and retuned to a stretched
+  concert-grand curve (C8 +25 cents; the bass follows a professional
+  retuning of the same recordings), not to the slightly uneven tuning of the
+  session.
+- **Touch.** A velocity curve maps MIDI velocity onto the six layers the
+  way a pianist's dynamics span pp to ff.
+- **Pedals.** Sustain lets every string ring; sostenuto (CC 66) holds only
+  the keys down when it was pressed; una corda (CC 67) softens. With the
+  sustain pedal, notes ring for the time a grand's string actually does,
+  not as long as the pedal is held.
 
-### Loudness
+If the asset is missing (a stripped-down build), the synthesized piano from
+`pv-audio/src/piano.rs` is used instead. Any SF2 replaces either one.
 
-The synth runs at 3x rustysynth's default gain, which puts typical piano
-music around -6 dBFS, followed by a stateless soft limiter (transparent below
-0.8, tanh knee above) so a dense fortissimo chord saturates gently instead of
-clipping. Being stateless, it keeps offline renders bit-reproducible.
+### The room and loudness
+
+After the synthesizer, every sample goes through `pv-audio/src/master.rs`:
+
+1. **The hall.** An 8-line feedback delay network with early reflections
+   and high-frequency damping. Four rooms: *Dry*, *Recital room*, *Concert
+   hall* (the default: about 2 s, heard from a good seat) and *Cathedral*.
+   It is kept deliberately modest: it should sound like the piano is in a
+   room, not like an effect.
+2. **A limiter.** Stereo-linked peak limiter with 2 ms lookahead and a
+   -1 dBFS ceiling. It only acts on the loudest chords of the loudest
+   pieces: Islamey, at -15.6 LUFS, hits the ceiling on 0.001% of samples;
+   a Chopin nocturne never does. Nothing clips, and nothing is compressed
+   that a listener would notice.
+
+The master gain is set so piano music lands around -18 to -22 LUFS, the
+range of commercial classical recordings, leaving the dynamics of the
+playing intact. Preview and export run the same chain, so an exported
+video sounds exactly like the preview.
 
 ## Output
 

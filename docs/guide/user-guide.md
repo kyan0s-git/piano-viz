@@ -11,8 +11,34 @@ Drop a `.mid` file on the window, or use **File > Open MIDI** (`Ctrl O`).
 Recently opened files are under **File > Open recent**. Big files (millions
 of notes) load in the background; the app stays usable meanwhile.
 
-When the app first starts it plays a short demo, so there is something to
-look at straight away.
+The app opens to a start screen: open a file, pick one of your recent
+files, try the demo (Bach's Prelude in C), or play live. After that it
+reopens the last piece you had open, and the SoundFont you used, paused
+at the start. Nothing starts playing until you press play. **File > Start
+screen** goes back to it.
+
+### How the file is played
+
+MIDI files come in two kinds. Recordings of a pianist (from a digital
+piano, or a dataset like MAESTRO) already have a performance in them.
+Files typed in from the score have every note on the grid at one or two
+loudnesses, and played as written they sound mechanical. **Playing**
+(under Sound) decides what happens:
+
+- **Like a pianist** (the default): every file is cleaned of mistakes
+  (notes doubled by a sequencer, accidental grazes, keys stuck down for
+  minutes). Notation files are then played the way a pianist would: the
+  melody voiced above the accompaniment and the bass below it, phrases
+  shaped, the downbeats weighted, a little give in the timing at the ends
+  of phrases and at the very end, legato between melody notes, and pedal
+  where the texture wants it. Recordings play as recorded.
+- **Always expressive**: the same, even for recordings.
+- **As written, cleaned**: only the mistakes are fixed.
+- **Exactly the file**: nothing is changed.
+
+**Expression** (with **All** settings shown) sets how much: 100% is
+natural, more is more romantic. The original file is never altered;
+exports and the preview play the same thing.
 
 Files where both hands share one track (recordings from a digital piano,
 for instance) still get hand colors: piano-viz follows each hand through
@@ -35,8 +61,13 @@ the piece. Where the file has one track per hand, those tracks are used.
 | `Ctrl Z`, `Ctrl Shift Z` | Undo, redo a change to the look |
 
 The timeline at the bottom shows how busy the piece is from start to end.
-Click or drag it to move; `Shift`-drag to mark a loop. Speed (a quarter to
-double) is next to the loop button; pitch doesn't change.
+Click or drag it to move; `Shift`-drag to mark a loop.
+
+**Tempo** is the percentage next to the loop button. Click it to set any
+tempo from 25% to 200%, by slider, typed percentage, or a target BPM; pitch
+doesn't change. **Key** moves the whole piece up or down by semitones,
+picture and sound together; click the word **Key** to put it back. Both
+apply to exports too.
 
 `Tab` moves between controls, and `Space` or `Enter` presses the one with
 the focus. While a control has the focus, the playback keys leave it alone.
@@ -51,12 +82,14 @@ once.
 
 ## The look
 
-The panel on the right edits the current **Design**: note colors and
-shapes, sparks, glow, the keyboard, the background, and camera motion.
-Every change shows immediately. Search finds a setting by name;
-right-clicking a setting's name resets it.
+The panel on the right edits the current **Design**. It opens on
+**Essentials**: pick a style, then adjust color, brightness, glow, sparks,
+how far ahead notes are shown, and the keyboard's size. **All** shows every
+setting: note shapes, each spark emitter, the keyboard, the background,
+camera motion. Every change shows immediately. Search finds a setting by
+name; right-clicking a setting's name resets it.
 
-Five Designs come with the app (pick one under **Design** on the left):
+Five Designs come with the app:
 
 - **Ember Classic**: warm sparks on a dark field
 - **Aurora**: cool light over a night sky
@@ -75,10 +108,18 @@ screen white and the frame rate to a crawl.
 
 ## Sound
 
-The built-in piano needs nothing installed. For another sound, load any
-SoundFont (`.sf2`) with **Load SoundFont** or by dropping it on the window.
-**Every track on piano** ignores the instruments the file asks for; turn it
-off to hear them (with a SoundFont that has them).
+The built-in sound is a sampled concert grand (a Yamaha C5 from the
+Salamander Grand Piano). It decays and damps like a real grand, honours
+the sustain, sostenuto and soft pedals, and plays in a concert hall.
+**Room** changes the space: dry, a recital room, a concert hall, or a
+cathedral. A limiter keeps the loudest chords from distorting without
+touching anything else.
+
+For another sound, load any SoundFont (`.sf2`) with **Load SoundFont** or
+by dropping it on the window; it is remembered for next time. **Use the
+built-in piano** in the File menu goes back. **Every track on piano**
+ignores the instruments the file asks for; turn it off to hear them (with
+a SoundFont that has them).
 
 ## Exporting a video
 
@@ -153,8 +194,18 @@ pv inspect piece.mid                        # tracks, length, notes, warnings
 pv designs                                  # the built-in Designs
 ```
 
-`-d` takes a built-in name, a `.toml`, a `.pvd` or a Design folder. Run
-`pv help <command>` for every option.
+`-d` takes a built-in name, a `.toml`, a `.pvd` or a Design folder. Every
+command also takes:
+
+```sh
+--playing pianist|expressive|clean|exact   # how the file is played
+--expression 1.2                           # how much expression
+--transpose -2                             # semitones
+--tempo 85                                 # percent of the written tempo
+--room dry|studio|hall|cathedral           # render and audio only
+```
+
+Run `pv help <command>` for every option.
 
 ## Where things are kept
 

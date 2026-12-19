@@ -70,7 +70,7 @@ Now it's a player.
 - `pv-audio`: `rustysynth`, `cpal`, the audio thread contract
 - Sample-accurate sequencing; the playhead atomic
 - `AudioClock`; output-latency compensation
-- Transport: play/pause/seek/loop/speed
+- Transport: play/pause/seek/loop, tempo (any %, or a target BPM) and transpose
 - Key-press state driving the keyboard visuals
 
 **Done when:** a MIDI plays in sync with the visuals and seeks cleanly with
@@ -134,7 +134,7 @@ determinism tests pass.
 
 ## M7 — Polish and release
 
-- First-run experience: demo piece loaded and playing
+- First-run experience: a start screen; later launches restore the last piece and SoundFont, paused
 - Timeline density strip, bar/beat markers
 - Track panel: reorder, solo, bulk palette assignment
 - Parameter search

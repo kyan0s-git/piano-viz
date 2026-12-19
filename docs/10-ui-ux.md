@@ -165,11 +165,16 @@ apply, since that's the neighboring tool for this audience.
 The first two minutes decide whether someone keeps the app, so this is
 designed rather than left to chance:
 
-1. Window opens with a demo piece already loaded and playing on Ember Classic
-   — never an empty grey window with a "File → Open" hint
-2. A single unobtrusive hint: *Drop a MIDI file anywhere to begin*
+1. The window opens on a start screen, not an empty grey window: one
+   primary action (*Open a MIDI file*), recent files, the demo, and live
+   play. It is drawn as a still picture of the app (a lit chord on a dim
+   keyboard), so it costs nothing while it waits
+2. Later launches reopen the last piece and SoundFont, paused. Nothing ever
+   plays until the user asks: sound that starts on its own is the most
+   startling thing an app can do
 3. Drag-and-drop anywhere in the window loads
-4. Everything works immediately at defaults; the panels are there when wanted
+4. Everything works at defaults. The inspector opens on *Essentials*, six
+   settings and a style list; *All* is one click away and remembered
 
 No tour, no modal, no account. The Embers quick-start pitch was "a video in
 under two minutes," and matching that means the software must be useful

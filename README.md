@@ -44,7 +44,7 @@ requires being closed or Windows-bound.
 Needs Rust 1.95+ and, on Linux, ALSA headers (`libasound2-dev`).
 
 ```sh
-cargo run --release -p pv-app          # the app; opens on a demo piece
+cargo run --release -p pv-app          # the app
 cargo run --release -p pv-cli -- render song.mid -o song.mp4
 cargo run --release -p pv-cli -- --help
 ```
@@ -56,8 +56,8 @@ nothing extra. Drop a `.mid`, a Design (`.pvd` or `.toml`), or a SoundFont
 Installers (AppImage, Flatpak, DMG, Windows setup) are built by the release
 workflow; see [`packaging/`](packaging/README.md).
 
-Sizes today: the app is an 11.6 MB binary and the CLI 5.8 MB, with the
-piano sound synthesized at startup rather than shipped as samples.
+Sizes today: the app is an 11.6 MB binary and the CLI 5.8 MB, plus the
+10 MB sampled concert grand in `assets/` (Salamander Grand Piano, CC-BY 3.0).
 
 ## Design principles
 
